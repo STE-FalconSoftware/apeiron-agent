@@ -69,6 +69,17 @@ The person can also use the account chip ▸ Sign in in the editor. Never ask fo
    A queued call needs its completed result. For visual tasks, confirm the frame
    is settled before comparing. Summarize the result and any remaining blocker.
 
+Some clients show you only the structured part of a tool reply and hide the text beside it, such as
+where a picture was saved or a warning about the graphics card. So, by default:
+
+- Give every `scene.screenshot` and `ui.screenshot` your own `path`, for example `path:"check-1.png"`,
+  then open that file. A plain name lands in the project's `Saved/Captures` folder. If you cannot open
+  files, pass `inline:true` instead.
+- After visual work, when a picture looks wrong, and before you say you are done, call
+  `logs.tail {lines:5, contains:"GPU fault"}`. No lines means no recent fault. The log covers the whole
+  run, so read the time in front of each line. Tell the person about a new fault, and take the pictures
+  made since then again.
+
 Example from a connected editor:
 
 ```text

@@ -10,7 +10,7 @@
       ],
       "env": {
         "NGINE_PLUGIN_ENGINE_RANGE": ">=0.2.0-preview.11, <0.3.0",
-        "NGINE_PLUGIN_PACKAGE_STAMP": "cc53dc42929d8579"
+        "NGINE_PLUGIN_PACKAGE_STAMP": "0570d1b1a4f15fd1"
       },
       "startup_timeout_sec": 30,
       "tool_timeout_sec": 660
