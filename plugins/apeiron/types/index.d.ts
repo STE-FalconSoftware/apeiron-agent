@@ -1,4 +1,4 @@
-/** Whether the editor answers, and through which MCP server (`plugin:<plugin>:ngine` or `...:apeiron-web`). */
+/** Whether the editor answers, and through which MCP server (`plugin:<plugin>:ngine`). */
 export type Link = {
   state: 'unknown' | 'live' | 'down'
   server?: string
@@ -18,6 +18,8 @@ export type EditorSnap = {
   selectionCount: number
   job: Job | null
   camera?: { eye: number[]; target: number[] }
+  /** Agent sessions connected to this editor (this one included), when the editor reports it. */
+  agents?: number
   at: number
 }
 

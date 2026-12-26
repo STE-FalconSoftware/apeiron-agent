@@ -1,24 +1,29 @@
 ---
 name: connect-web
 disable-model-invocation: true
-description: Pair the Apeiron web editor (a browser tab) with this Claude Code through the hosted relay
+description: Pair Claude Code with the Apeiron Engine editor open in a browser tab on this computer
 ---
 
-Connect me to the Apeiron WEB editor (https://engine.apeironengine.com) in my browser. This plugin's
-`ngine` server drives an editor INSTALLED on this machine; a browser tab is reached through the hosted
-relay instead, by the companion plugin `apeiron-web`. Walk me through it and check each step:
+<!-- Generated from the agent onboarding record. -->
 
-1. If the `apeiron-web` MCP server is not among your tools, tell me to run, in a terminal:
-   `claude plugin install apeiron-web@apeiron` (the marketplace is the one this plugin came from),
-   then restart Claude Code.
-2. Tell me to run `/mcp`, choose `apeiron-web`, and choose **Authenticate**. A browser page asks me to
-   sign in with my Apeiron account and allow Claude Code to drive my tabs. You cannot do this for me.
-3. Tell me to open https://engine.apeironengine.com and sign in there with the SAME account
-   (Account > Sign in). A signed-in tab connects to the relay by itself: nothing to paste.
-4. Call `tab.list` on the `apeiron-web` server. Report the tabs it lists; if there are several, ask
-   which one and call `tab.attach {code}`. Then call `editor.context` on it and summarise what is open.
+1. Ask the user to open the Apeiron Engine web editor at https://engine.apeironengine.com/.
+   In the editor, open **Help > Connect Agents** and choose **Connect**.
+2. Have the user run the two commands shown under Claude Code, one at a time. The
+   first clears a previous registration. Proceed if it reports that the server
+   was not found. Substitute the port and pairing code displayed in the tab. Keep the code
+   out of chat and logs.
 
-If `tab.list` is empty: the tab is not signed in, is a different account, or is in a hidden browser
-window (browsers throttle hidden tabs) — say which checks you could make. For an agent other than
-Claude Code, the fallback is the tab's Help > Connect AI Agent > Connect, which prints a key-paired
-command. Do not change anything in the scene while connecting.
+   ```text
+   claude mcp remove apeiron-web -s user
+   claude mcp add --scope user apeiron-web -- ngine mcp bridge --serve 127.0.0.1:8731 --pair {code}
+   ```
+
+   Install Apeiron Engine on the same computer: the `ngine` command comes with it. If the client cannot find `ngine`, open a new terminal and restart the client. A default install on Windows puts it in `%LOCALAPPDATA%\Programs\Ngine\bin`, on Linux in `~/.local/bin`.
+3. Restart Claude Code so it loads the new MCP server.
+4. Call `editor.context` first on `apeiron-web`. If busy or opening, wait and repeat the call.
+   Follow its recovery instructions and summarize what is open. Leave the scene unchanged.
+   The `ngine` server of this plugin is the installed editor, not the browser tab.
+
+If Chrome or Edge asks whether the page may access the local network, choose **Allow**.
+Keep the editor tab visible while using it. Use the native editor with Safari.
+The local bridge requires the browser and Claude Code to run on the same computer.

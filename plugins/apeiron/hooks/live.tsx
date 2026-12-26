@@ -1,8 +1,6 @@
 // Apeiron Engine, live in Claude Code.
 //
-// Four things, one module, both plugins (`apeiron` reaches the installed editor through the
-// `ngine` bridge, `apeiron-web` the browser editor through the relay; the mod calls whichever
-// this plugin's manifest lists):
+// Four things, one module (the plugin's `ngine` server reaches the installed editor):
 //   1. A band above the prompt: the editor's level, play state, selection and the agent's
 //      running job, live.
 //   2. Selection-aware prompts: "make THIS bigger" carries what is selected and where the
@@ -12,24 +10,78 @@
 //   4. Undo turn: the agent's last turn counted on its own undo history, reverted with one key,
 //      and the model told it happened.
 //
-// It never launches an editor by itself: the installed plugin's bridge auto-launches on any
-// tools/call, so the mod stays quiet until the agent (or the person, via Connect) has reached
-// a live editor.
+// It never launches an editor by itself. The band's read is `ngine mcp bridge --status` run as a
+// process: the bridge's own editor pick (registry, then the default port), which cannot launch. It runs
+// on a clock for the whole session, so a link that went down (a dropped socket, an editor restart) comes
+// back by itself, and a read that fails (a loaded machine, an editor with no free connection) says
+// nothing about the editor and is simply read again. The bridge auto-launches on a tools/call when no
+// editor runs, so every call the mod makes itself is marked attach-only (see `call`); the one exception
+// is a person asking for the editor (Connect, `/apeiron:editor`). Without that rule closed editors came
+// back within seconds, one per open session.
+//
+// Which server: always THIS plugin's own (`$.mcp.connect` only connects servers the caller's own
+// manifest lists, and answers `plugin:<plugin>:<key>`). A project `.mcp.json` may register another
+// server under the same key `ngine` (its tools are `mcp__ngine__*`); the mod never calls it, and
+// its tool calls neither light the band nor count toward Undo turn (they are another conversation
+// on the editor's undo history).
 
-import type { Engine, Register } from 'claude-code'
+import type { EngineInterface as Engine, Register } from 'claude-code'
 
-import type { EditorSnap, Job, Link, Picked, TurnEdits } from '../types'
+import type { EditorSnap, Link, TurnEdits } from '../types'
 
 const LINK = { plugin: 'apeiron', key: 'link' } as const
 const EDITOR = { plugin: 'apeiron', key: 'editor' } as const
 const LAST_TURN = { plugin: 'apeiron', key: 'lastTurn' } as const
 const BAND_HIDDEN = { plugin: 'apeiron', key: 'isBandHidden' } as const
+// This plugin's own name, for names other than state references (a state reference may be used
+// for nothing else).
+const SELF = { plugin: 'apeiron' } as const
 
-// The MCP server keys the two shipping plugins use, in the order tried.
-const SERVER_KEYS = ['ngine', 'apeiron-web']
-// `mcp__<server>__ngine_call` / `..._batch` however the client spells the dot.
+// The plugin's MCP server key (its `.mcp.json`).
+const SERVER_KEY = 'ngine'
+// `mcp__<server>__ngine_call` / `..._batch` however the client spells the dot (any server: only
+// used to draw tool rows readably).
 const NGINE_TOOL = /^mcp__.+__ngine[._](call|batch)$/
 const POLL_MS = 2000
+// Poll ticks between status reads while the link is not live.
+const PROBE_TICKS = 5
+// `/apeiron:editor` is a SKILL (skills/editor/SKILL.md), so it exists on every host that lists
+// plugin skills (the desktop app's Code tab included). Where this mod runs, the host raises
+// `command.run` for that skill and the mod answers it at once, with no model turn (measured on
+// Claude Code 2.1.295 under -p: a plugin skill's run reaches `command.run` as `<plugin>:<skill>`
+// and a mod's answer without `next` replaces it). Where it does not, the skill runs as a prompt.
+// The mod registers no command of its own: `$.command.register` names are bare (`/editor`), so
+// the old registration never was `/apeiron:editor`.
+const EDITOR_COMMAND = `${SELF.plugin}:editor`
+// The band's READ: the bridge's `--status` mode prints one JSON line from the editor door's
+// `GET /status`: no MCP call (which auto mode may refuse for a mod), no agent conversation on the
+// editor, and nothing queued on the editor's frame loop — the door answers from a snapshot on its
+// connection thread. Same editor pick as the bridge's tool calls.
+const STATUS_ARGV = ['ngine', 'mcp', 'bridge', '--status'] as const
+const STATUS_TIMEOUT_MS = 8000
+// Marks a tools/call the mod makes on its own: the bridge answers "not running" instead of starting
+// an editor, and strips the mark before the editor sees the call. It rides in the arguments because
+// `$.mcp.call` can set nothing else.
+const ATTACH_ONLY = { _meta: { 'ngine/attachOnly': true } } as const
+// Poll ticks between status reads: every tick while a job runs (its progress bar moves), every
+// third tick otherwise.
+const STATUS_TICKS_IDLE = 3
+const STATUS_TICKS_JOB = 1
+// An engine update or rebuild can rename the
+// launcher aside for a moment, so ONE miss is not "not installed". Retry every CLI_RETRY_TICKS poll
+// ticks; after CLI_SOFT_MISSES misses in a row say it may be an update in progress; only after
+// CLI_HARD_MISSES (about two minutes) say install the engine, and stop spawning.
+const CLI_RETRY_TICKS = 5
+const CLI_SOFT_MISSES = 2
+const CLI_HARD_MISSES = 12
+
+// >>> first-run sentences (generated by the engine's skill generator, FIRST_RUN table)
+const SAY = {
+  cliMissing: "Apeiron: the ngine command is not on PATH, so the editor band cannot start (the plugin's MCP server still answers, and says what to install). If an engine update or rebuild is running, this clears when it finishes. To install: download the installer from https://www.apeironengine.com/download (it puts ngine on PATH), then restart Claude Code, or run /mcp and reconnect ngine.",
+  cliNotFoundYet: "Apeiron: ngine was not found just now. If an engine update or rebuild is running, this clears when it finishes; nothing to do yet.",
+  cliBack: "Apeiron: ngine is reachable again.",
+} as const
+// <<< first-run sentences
 
 type Reply = { ok: boolean; text: string; data: Record<string, unknown> | undefined }
 
@@ -37,10 +89,17 @@ type Reply = { ok: boolean; text: string; data: Record<string, unknown> | undefi
 const S = {
   server: undefined as string | undefined,
   polling: false,
+  ticks: 0,
+  // The `ngine` CLI stayed missing for CLI_HARD_MISSES tries: stop spawning it every few seconds.
+  cliMissing: false,
+  // Consecutive failed spawns of `ngine`, the tick of the last one, and whether the soft
+  // "may be an update in progress" toast was shown for this run of misses.
+  cliMisses: 0,
+  cliMissTick: 0,
+  cliSoftToasted: false,
   turnBaseline: null as number | null,
   turnOps: [] as string[],
   turnPrompt: '',
-  names: new Map<string, Picked>(),
 }
 
 // ---------------------------------------------------------------- state
@@ -72,25 +131,48 @@ async function setLink($: Engine, next: Link) {
 
 async function resolveServer($: Engine): Promise<string | undefined> {
   if (S.server) return S.server
-  for (const key of SERVER_KEYS) {
-    try {
-      const got = await $.mcp.connect(key)
-      if (got.isConnected) {
-        S.server = got.server
-        return S.server
-      }
-    } catch {
-      // not this plugin's key
+  try {
+    // Only this plugin's OWN manifest keys connect (`unlisted` otherwise), so a project
+    // `.mcp.json` server also named `ngine` is never the one bound here.
+    const got = await $.mcp.connect(SERVER_KEY)
+    if (got.isConnected) {
+      S.server = got.server
+      return S.server
     }
+  } catch {
+    // not connected (yet)
   }
   return undefined
 }
 
-async function call($: Engine, op: string, args: Record<string, unknown> = {}): Promise<Reply> {
+// A server name as the client spells it inside tool names: `plugin:apeiron:ngine` ->
+// `mcp__plugin_apeiron_ngine__` (every character outside [A-Za-z0-9_-] becomes `_`).
+function toolPrefix(server: string): string {
+  return `mcp__${server.replace(/[^A-Za-z0-9_-]/g, '_')}__`
+}
+
+// Whether `tool` is one of THIS plugin's server's tools (any of them: `ngine_call`, `scene_query`,
+// `ui_screenshot`, ...). Before the server is resolved, the plugin's conventional spelling.
+function isOwnTool(tool: string): boolean {
+  const prefix = S.server ? toolPrefix(S.server) : toolPrefix(`plugin:${SELF.plugin}:`)
+  return S.server ? tool.startsWith(prefix) : tool.startsWith(prefix.slice(0, -2))
+}
+
+// The op a tool call stands for: `ngine.call`'s `op`, `batch`, or the dedicated tool's own name
+// (`scene_set_transform` -> `scene.set_transform`).
+function opOfTool(tool: string, input: { op?: unknown }): string {
+  if (NGINE_TOOL.test(tool)) return typeof input.op === 'string' ? input.op : tool.endsWith('batch') ? 'batch' : 'call'
+  const name = tool.slice(tool.lastIndexOf('__') + 2)
+  const us = name.indexOf('_')
+  return us > 0 ? `${name.slice(0, us)}.${name.slice(us + 1)}` : name
+}
+
+// One editor op on this plugin's server. `mayLaunch` only for a person who asked for the editor.
+async function call($: Engine, op: string, { mayLaunch = false } = {}): Promise<Reply> {
   const name = await resolveServer($)
   if (!name) return { ok: false, text: 'no Apeiron MCP server in this plugin', data: undefined }
   try {
-    const r = await $.mcp.call(name, 'ngine.call', { op, args })
+    const r = await $.mcp.call(name, 'ngine.call', { op, args: {}, ...(mayLaunch ? {} : ATTACH_ONLY) })
     const text = (r.content ?? [])
       .filter(b => b.type === 'text' && typeof b.text === 'string')
       .map(b => b.text as string)
@@ -107,73 +189,73 @@ async function call($: Engine, op: string, args: Record<string, unknown> = {}): 
 
 // ---------------------------------------------------------------- reading the editor
 
-// `editor.context` is `- key: value` lines; keep the few the band and the prompt need.
-function contextField(text: string, key: string): string | undefined {
-  const m = text.match(new RegExp(`^- ${key}: (.+)$`, 'mi'))
-  return m ? m[1].trim() : undefined
+// The editor's `GET /status` body.
+type DoorStatus = {
+  launcher?: boolean
+  level?: string | null
+  play?: string
+  mode?: string
+  selection?: { count?: number; items?: Array<{ id: string; name?: string | null }> }
+  camera?: { eye?: number[]; target?: number[] }
+  job?: { op: string; done: number; total: number; phase?: string } | null
+  agents?: Array<{ connected?: boolean; stopped?: boolean; name?: string }>
 }
 
-async function nameOf($: Engine, id: string): Promise<Picked> {
-  const hit = S.names.get(id)
-  if (hit) return hit
-  const r = await call($, 'scene.inspect', { entity: id })
-  // The first line is `Entity e6v0 "Rock_07"`; an unnamed entity keeps its token.
-  const quoted = firstLine(r.text).match(/"([^"]{1,64})"/)
-  const one: Picked = { id, name: quoted ? quoted[1].trim() : id }
-  if (r.ok) S.names.set(id, one)
-  return one
-}
-
-async function readEditor($: Engine): Promise<EditorSnap | null> {
-  const [ctx, sel, follow, cam] = await Promise.all([
-    call($, 'editor.context'),
-    call($, 'scene.selection'),
-    call($, 'ui.follow_agent'),
-    call($, 'camera.get'),
-  ])
-  if (!ctx.ok && !sel.ok) {
-    const down = /not running|no editor|503|not connected|refused|ECONN/i.test(ctx.text)
-    await setLink($, { state: down ? 'down' : 'unknown', server: S.server, message: firstLine(ctx.text) })
+// One status read through the bridge's `--status`. `null` = nothing learned about the scene: no editor
+// (the link says so) or an unreadable answer (the link stays as it was; the next tick reads again).
+async function readStatus($: Engine): Promise<EditorSnap | null> {
+  let out: string
+  const asked = Date.now()
+  try {
+    out = (await $.process.run(STATUS_ARGV, { timeoutMs: STATUS_TIMEOUT_MS })).stdout
+  } catch {
+    // Still running at the timeout: `ngine` is there and the machine is slow, not a missing command.
+    if (Date.now() - asked < STATUS_TIMEOUT_MS) await cliMissed($)
     return null
   }
-  await setLink($, { state: 'live', server: S.server })
-
-  // `N selected — primary e6v0; set: e7v0, e6v0` then, on engines that have it, a
-  // `names: e7v0 "Moss_Ball", e6v0 "Rock_07"` line. Primary first; older engines cost one
-  // scene.inspect per shown entity for its name.
-  const primary = sel.text.match(/primary (e\d+v\d+)/)?.[1]
-  const set = (sel.text.match(/set: ([^\n—]+)/)?.[1] ?? '').match(/e\d+v\d+/g) ?? []
-  const count = sel.ok ? Number(sel.text.match(/^(\d+) selected/)?.[1] ?? set.length) : 0
-  const ordered = primary ? [primary, ...set.filter(t => t !== primary)] : set
-  const namesLine = sel.text.match(/^names: (.+)$/m)?.[1]
-  const named = new Map<string, string>()
-  for (const m of (namesLine ?? '').matchAll(/(e\d+v\d+) "([^"]*)"/g)) named.set(m[1], m[2])
-  const shown = ordered.slice(0, 3)
-  const selection = await Promise.all(
-    shown.map(id => (namesLine !== undefined ? { id, name: named.get(id) ?? id } : nameOf($, id))),
-  )
-
-  const running = follow.data?.running_job as Job | null | undefined
-  const eye = cam.data?.eye as number[] | undefined
-  const target = cam.data?.target as number[] | undefined
-
-  const location = contextField(ctx.text, 'location') ?? ''
-  const level = /^LAUNCHER/.test(location)
-    ? 'launcher (no project open)'
-    : location.match(/level '([^']+)'/)?.[1] ?? (location || undefined)
-
+  await cliFound($)
+  let r: { ok?: boolean; reason?: string; status?: DoorStatus } | undefined
+  try {
+    r = JSON.parse(out.trim().split('\n').pop() ?? '')
+  } catch {
+    r = undefined
+  }
+  if (!r) return null
+  if (!r.ok || !r.status) {
+    const prev = await getLink($)
+    if (r.reason === 'no_editor') {
+      // Dark at startup; "not connected" only after it was seen.
+      if (prev.state !== 'unknown') await setLink($, { state: 'down', server: S.server, message: 'no editor is running for this folder' })
+    } else if (r.reason === 'unauthorized') {
+      await setLink($, { state: 'down', server: S.server, message: 'the editor refused the session token' })
+    }
+    // busy_or_unreadable: leave the link as it is.
+    return null
+  }
+  const st = r.status
+  const items = st.selection?.items ?? []
+  const job = st.job && st.job.total ? { op: st.job.op, done: st.job.done, total: st.job.total, phase: st.job.phase } : null
+  const eye = st.camera?.eye
+  const target = st.camera?.target
   const snap: EditorSnap = {
-    level,
-    play: contextField(ctx.text, 'play state') ?? contextField(ctx.text, 'play'),
-    mode: contextField(ctx.text, 'mode'),
-    selection,
-    selectionCount: count,
-    job: running && running.total ? running : null,
+    level: st.launcher ? 'launcher (no project open)' : st.level ?? undefined,
+    play: st.play,
+    mode: st.mode,
+    selection: items.map(p => ({ id: p.id, name: p.name || p.id })),
+    selectionCount: st.selection?.count ?? items.length,
+    job,
     camera: eye && target ? { eye, target } : undefined,
+    agents: (st.agents ?? []).filter(a => a.connected && !a.stopped).length,
     at: Date.now(),
   }
+  await setLink($, { state: 'live', server: S.server })
   await $.state.set(EDITOR, snap)
   return snap
+}
+
+async function refresh($: Engine): Promise<EditorSnap | null> {
+  if (S.cliMissing || (await resolveServer($)) === undefined) return null
+  return readStatus($)
 }
 
 async function undoableNow($: Engine): Promise<number | null> {
@@ -183,24 +265,92 @@ async function undoableNow($: Engine): Promise<number | null> {
   return r.ok && me ? Number(me.undoable ?? 0) : null
 }
 
-async function poll($: Engine) {
+// One clock tick. The status read is safe whether or not an editor runs, so the same read finds an
+// editor and refreshes the band.
+async function poll($: Engine, force = false) {
   if (S.polling) return
-  if ((await getLink($)).state !== 'live') return
   S.polling = true
   try {
-    await readEditor($)
+    S.ticks += 1
+    if ((await resolveServer($)) === undefined || S.cliMissing || cliWaiting()) return
+    const live = (await getLink($)).state === 'live'
+    const job = (await getEditor($))?.job
+    const every = !live ? PROBE_TICKS : job ? STATUS_TICKS_JOB : STATUS_TICKS_IDLE
+    if (force || S.ticks % every === 0) await readStatus($)
   } finally {
     S.polling = false
   }
 }
 
-// A person's gesture: allowed to wake the bridge (and so launch the installed editor).
-async function connect($: Engine): Promise<string> {
-  const snap = await readEditor($)
-  if (!snap) {
-    const l = await getLink($)
-    return `Apeiron editor not reachable: ${l.message ?? 'no answer'}`
+// Whether a run of `ngine` misses is waiting out its retry interval (no spawn this tick).
+function cliWaiting(): boolean {
+  return S.cliMisses > 0 && S.ticks - S.cliMissTick < CLI_RETRY_TICKS
+}
+
+// One failed spawn of `ngine`. A miss is first retried silently (an update or rebuild is the usual
+// cause and clears by itself), then reported as possibly an update in progress, and only when it
+// STAYS missing as "not on PATH, install the engine" — after which the mod stops spawning it.
+async function cliMissed($: Engine) {
+  S.cliMisses += 1
+  S.cliMissTick = S.ticks
+  if (S.cliMisses >= CLI_HARD_MISSES) {
+    S.cliMissing = true
+    await explainMissingCli($)
+  } else if (S.cliMisses >= CLI_SOFT_MISSES && !S.cliSoftToasted) {
+    S.cliSoftToasted = true
+    $.ui.toast(SAY.cliNotFoundYet)
   }
+}
+
+// `ngine` ran: a run of misses is over (said so only when the person was told about it).
+async function cliFound($: Engine) {
+  if (S.cliSoftToasted) $.ui.toast(SAY.cliBack)
+  S.cliMisses = 0
+  S.cliSoftToasted = false
+}
+
+// `ngine` STAYED missing. From an engine source checkout that is the dev setup step, not "install
+// the engine": name the built binary's folder when one is found above the session's root.
+async function explainMissingCli($: Engine) {
+  let found: string | undefined
+  // The folders an engine checkout builds into; an installed engine has none, so the list stays empty
+  // there. The marked block is a whole statement, so a tool may drop it and leave a valid module.
+  let buildDirs: string[] = []
+  try {
+    let dir = (await $.session.root()).replace(/[\\/]+$/, '')
+    for (let i = 0; i < 6 && dir && !found; i++) {
+      for (const sub of buildDirs) {
+        for (const exe of ['ngine.exe', 'ngine']) {
+          try {
+            if ((await $.fs.stat(`${dir}/${sub}/${exe}`)).kind === 'file') found = `${dir}/${sub}`
+          } catch {
+            // not here
+          }
+          if (found) break
+        }
+        if (found) break
+      }
+      const up = dir.replace(/[\\/][^\\/]*$/, '')
+      if (up === dir) break
+      dir = up
+    }
+  } catch {
+    // no root: nothing to suggest
+  }
+  $.ui.toast(
+    found
+      ? `Apeiron: the ngine command is still not on PATH after two minutes of retries, but this checkout has a built engine in ${found}. Put that folder on PATH and restart Claude Code, or run /mcp and reconnect ngine.`
+      : SAY.cliMissing,
+  )
+}
+
+// A person's gesture: the one call allowed to wake the bridge (and so launch the installed editor).
+async function connect($: Engine): Promise<string> {
+  const r = await call($, 'editor.context', { mayLaunch: true })
+  if (!r.ok) return `Apeiron editor not reachable: ${firstLine(r.text) || 'no answer'}`
+  await setLink($, { state: 'live', server: S.server })
+  const snap = await refresh($)
+  if (!snap) return 'Apeiron editor connected; it is still starting or busy, so the band follows in a moment.'
   return `Apeiron editor connected: ${snap.level ?? 'scene'} · ${snap.play ?? 'edit'} · ${snap.selectionCount} selected`
 }
 
@@ -260,7 +410,7 @@ async function undoTurn($: Engine) {
   } catch {
     // headless or refused: the toast already told the person
   }
-  void readEditor($)
+  void refresh($)
 }
 
 async function keepTurn($: Engine) {
@@ -271,32 +421,39 @@ async function keepTurn($: Engine) {
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    await $.command.register({
-      name: 'editor',
-      description: 'Connect to the Apeiron editor and show what it has open',
-    })
+    // `$.state` outlives a module reload (and `session.start` fires again on one): a link or a
+    // snapshot from before is a claim nobody re-checked, so start dark and let the first read decide.
+    S.server = undefined
+    S.cliMissing = false
+    S.cliMisses = 0
+    S.cliMissTick = 0
+    S.cliSoftToasted = false
+    S.ticks = 0
+    await $.state.set(LINK, { state: 'unknown' })
+    await $.state.set(EDITOR, null)
+    $.ui.status(undefined)
     $.clock.every(POLL_MS, () => void poll($))
-    // The web relay never launches anything, so it is safe to look right away.
-    const name = await resolveServer($)
-    if (name && /apeiron-web/.test(name)) void readEditor($)
+    void poll($, true)
     return next(e)
   })
 
-  on('command.run', { command: 'editor' }, async $ => ({ text: await connect($) }))
+  // `/apeiron:editor` (the skill) answered here at once; see EDITOR_COMMAND.
+  on('command.run', { command: EDITOR_COMMAND }, async $ => ({ text: await connect($) }))
 
-  // The agent's own editor calls: the first good answer turns the band on, and the op names
-  // feed the turn summary.
+  // The agent's own editor calls on THIS plugin's server (any tool of it): the first good answer
+  // turns the band on, and the op names feed the turn summary.
   on('tool.call', async ($, e, next) => {
-    if (!NGINE_TOOL.test(e.tool)) return next(e)
-    const input = e as unknown as { op?: unknown }
-    S.turnOps.push(typeof input.op === 'string' ? input.op : e.tool.endsWith('batch') ? 'batch' : 'call')
+    if (!e.tool.startsWith('mcp__')) return next(e)
+    await resolveServer($)
+    if (!isOwnTool(e.tool)) return next(e)
+    S.turnOps.push(opOfTool(e.tool, e as unknown as { op?: unknown }))
     const ran = await next(e)
     const failed = ran.deny !== undefined || (ran as { isError?: boolean }).isError === true
     if (!failed && (await getLink($)).state !== 'live') {
       await setLink($, { state: 'live', server: S.server })
       // The editor may have just launched, so this conversation's history began empty.
       if (S.turnBaseline === null) S.turnBaseline = 0
-      void readEditor($)
+      void refresh($)
     }
     return ran
   })
@@ -307,7 +464,9 @@ export const register: Register = on => {
     S.turnPrompt = e.text
     S.turnBaseline = null
     if ((await getLink($)).state !== 'live') return next(e)
-    const snap = (await readEditor($)) ?? (await getEditor($))
+    const snap = (await refresh($)) ?? (await getEditor($))
+    // The read just found the editor gone: the last snapshot describes a scene nobody has open.
+    if ((await getLink($)).state !== 'live') return next(e)
     S.turnBaseline = await undoableNow($)
     if (!snap) return next(e)
     return next({ ...e, context: [...(e.context ?? []), promptContext(snap)] })
@@ -322,7 +481,7 @@ export const register: Register = on => {
         await $.state.set(LAST_TURN, turn)
         await $.state.set(BAND_HIDDEN, false)
       }
-      void readEditor($)
+      void refresh($)
     }
     S.turnBaseline = null
     return result
@@ -340,7 +499,9 @@ export const register: Register = on => {
       return (
         <Box flexDirection="row" gap={1}>
           <Text color="yellow">○ Apeiron</Text>
-          <Text dimColor wrap="truncate">editor not connected</Text>
+          <Text dimColor wrap="truncate">
+            editor not connected{l.message ? ` — ${l.message}` : ''} (rechecks by itself)
+          </Text>
           <Button key="connect" label="Connect" hotkey="c" plain onPress={() => void connect($)} />
         </Box>
       )
@@ -359,6 +520,10 @@ export const register: Register = on => {
           <Text color="green">●</Text>
           <Text wrap="truncate">{snap?.level ?? 'editor'}</Text>
           {snap?.play ? <Text dimColor>· {snap.play}</Text> : null}
+          {(snap?.agents ?? 0) > 1 ? (
+            // Another agent drives this editor too: one camera, one scene, edits can collide.
+            <Text color="yellow">· {snap?.agents} agents</Text>
+          ) : null}
           <Text dimColor>·</Text>
           <Text color={picked ? 'magenta' : undefined} dimColor={!picked} wrap="truncate">
             ▸ {sel}
@@ -439,10 +604,10 @@ const VERB: Record<string, string> = {
 function humanOp(op: string): string {
   const dot = op.indexOf('.')
   const domain = dot >= 0 ? op.slice(0, dot) : ''
-  const words = (dot >= 0 ? op.slice(dot + 1) : op).split('_')
-  if (VERB[words[0]]) return [VERB[words[0]], ...words.slice(1)].join(' ')
-  if (VERB[domain]) return [VERB[domain], ...words].join(' ')
-  return [cap(words[0]), ...words.slice(1)].join(' ')
+  const [first = '', ...rest] = (dot >= 0 ? op.slice(dot + 1) : op).split('_')
+  if (VERB[first]) return [VERB[first], ...rest].join(' ')
+  if (VERB[domain]) return [VERB[domain], first, ...rest].join(' ')
+  return [cap(first), ...rest].join(' ')
 }
 
 // The domain, unless humanOp already spoke it as the verb.
@@ -450,11 +615,12 @@ function domainOf(op: string): string {
   const dot = op.indexOf('.')
   if (dot < 0) return ''
   const domain = op.slice(0, dot)
-  return VERB[domain] && !VERB[op.slice(dot + 1).split('_')[0]] ? '' : domain
+  const [first = ''] = op.slice(dot + 1).split('_')
+  return VERB[domain] && !VERB[first] ? '' : domain
 }
 
 function cap(s: string): string {
-  return s ? s[0].toUpperCase() + s.slice(1) : s
+  return s.charAt(0).toUpperCase() + s.slice(1)
 }
 
 function argHint(args: unknown): string {

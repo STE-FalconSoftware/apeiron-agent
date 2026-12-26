@@ -3,11 +3,18 @@ name: launch
 disable-model-invocation: true
 description: Start (or attach to) the Apeiron editor for the current folder's project
 argument-hint: [project folder]
-allowed-tools: Bash(ngine mcp list:*), Bash(ngine mcp status:*)
+allowed-tools: Bash(ngine mcp list:*), PowerShell(ngine mcp list:*)
 ---
 
-Make sure an Apeiron editor is running for the project in `$ARGUMENTS` (default: the current
-folder). First run `ngine mcp list`: if an editor already has this project open, report its port and
-stop. Otherwise call the `editor.context` op through the `ngine` MCP server — the bridge starts the
-editor for this folder's project on the first real call and closes it when this session ends — and
-report what `editor.context` returns. Never start a second editor for a project that already has one.
+Make sure an Apeiron editor is running for the project in this session's folder. A folder I named:
+`$ARGUMENTS` (may be empty).
+
+1. Run `ngine mcp list`, alone. If an editor already has the project open, report its port and stop. Never
+   start a second editor for a project that already has one.
+2. Otherwise call `editor.context` through the `ngine` MCP server. The first call starts the editor for
+   this folder's project, and it closes when this session ends. While it opens, wait and call again.
+3. If I named another folder, open it with `project.open` (ask first if the open project has unsaved
+   changes).
+4. Report what `editor.context` returns. If the answer is `not_entitled`, the editor is not signed in:
+   follow "Sign in" in the `apeiron-editor` skill.
+   If the editor did not start, quote the reason and point me at `/apeiron:status`.

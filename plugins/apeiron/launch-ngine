@@ -1,0 +1,95 @@
+#!/bin/sh
+# Generated with the engine; an edit here is lost at the next plugin update.
+# The plugin's MCP server command (.mcp.json, key `ngine`). It runs `ngine` with these arguments
+# and stdio passed through, found on PATH, else in the default install folder
+# ${NGINE_BIN_DIR:-$HOME/.local/bin} or ${NGINE_PREFIX:-$HOME/.local/share/apeiron}/bin
+# so a fresh install works before the client restarts. With no `ngine` it serves the "engine
+# unavailable" MCP answers `ngine` itself gives when it cannot start (initialize carries the
+# reason as instructions, one tool `engine_unavailable`), so the agent reads what to install instead
+# of a closed connection. It never downloads or installs anything.
+if command -v ngine >/dev/null 2>&1; then exec ngine "$@"; fi
+for NGINE_BIN in "${NGINE_BIN_DIR:-$HOME/.local/bin}" "${NGINE_PREFIX:-$HOME/.local/share/apeiron}/bin"; do
+  if [ -x "$NGINE_BIN/ngine" ]; then exec "$NGINE_BIN/ngine" "$@"; fi
+done
+echo "launch-ngine: no ngine on PATH or in the default install folders; serving engine_unavailable" >&2
+NGINE_UNAVAILABLE_MSG='"Apeiron Engine is not available to this session: the `ngine` command is not on PATH and not in the default install folder (~/.local/bin, ~/.local/share/apeiron/bin, or $NGINE_PREFIX/bin)\nWhat to do: run `ngine doctor` (or `ngine where`) in a terminal to see what was searched. If no engine is installed, sign in at https://www.apeironengine.com and run the installer; then reconnect this MCP server (in Claude Code: /mcp, then reconnect ngine) or restart the client."'
+export NGINE_UNAVAILABLE_MSG
+while IFS= read -r line || [ -n "$line" ]; do
+  printf '%s\n' "$line" | awk '
+function ws() { while (pos <= n && index(" \t\r\n", substr(s, pos, 1)) > 0) pos++ }
+function str(   st, c) {
+  st = pos; pos++
+  while (pos <= n) {
+    c = substr(s, pos, 1)
+    if (c == "\\") { pos += 2; continue }
+    pos++
+    if (c == "\"") return substr(s, st, pos - st)
+  }
+  bad = 1; return ""
+}
+function val(path,   c, st, k, v) {
+  ws()
+  if (pos > n) { bad = 1; return "" }
+  c = substr(s, pos, 1); st = pos
+  if (c == "{") {
+    pos++; ws()
+    if (substr(s, pos, 1) == "}") { pos++; return "{}" }
+    for (;;) {
+      ws()
+      if (substr(s, pos, 1) != "\"") { bad = 1; return "" }
+      k = str(); if (bad) return ""
+      ws()
+      if (substr(s, pos, 1) != ":") { bad = 1; return "" }
+      pos++
+      v = val(path "/" k); if (bad) return ""
+      if (path == "") top[k] = v
+      if (path == "/\"params\"" && k == "\"protocolVersion\"") pv = v
+      ws(); c = substr(s, pos, 1); pos++
+      if (c == "}") return substr(s, st, pos - st)
+      if (c != ",") { bad = 1; return "" }
+    }
+  }
+  if (c == "[") {
+    pos++; ws()
+    if (substr(s, pos, 1) == "]") { pos++; return "[]" }
+    for (;;) {
+      val(path "/[]"); if (bad) return ""
+      ws(); c = substr(s, pos, 1); pos++
+      if (c == "]") return substr(s, st, pos - st)
+      if (c != ",") { bad = 1; return "" }
+    }
+  }
+  if (c == "\"") return str()
+  if (substr(s, pos, 4) == "true" || substr(s, pos, 4) == "null") { pos += 4; return substr(s, st, 4) }
+  if (substr(s, pos, 5) == "false") { pos += 5; return "false" }
+  if (match(substr(s, pos), /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?/)) { pos += RLENGTH; return substr(s, st, RLENGTH) }
+  bad = 1; return ""
+}
+{ s = $0 }
+END {
+  n = length(s); pos = 1; bad = 0; pv = ""
+  ws()
+  if (pos > n) exit
+  first = substr(s, pos, 1)
+  val("")
+  if (!bad) { ws(); if (pos <= n) bad = 1 }
+  if (bad) { print "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"parse error: the line is not one JSON value\"}}"; exit }
+  if (first != "{" || !("\"id\"" in top)) exit
+  id = top["\"id\""]; m = top["\"method\""]; msg = ENVIRON["NGINE_UNAVAILABLE_MSG"]
+  if (m == "\"initialize\"") {
+    if (substr(pv, 1, 1) != "\"") pv = "\"2025-06-18\""
+    r = "{\"protocolVersion\":" pv ",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"ngine-unavailable\",\"version\":\"0.2.0-preview.11\"},\"instructions\":" msg "}"
+  } else if (m == "\"ping\"") {
+    r = "{}"
+  } else if (m == "\"tools/list\"") {
+    r = "{\"tools\":[{\"name\":\"engine_unavailable\",\"description\":" msg ",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]}"
+  } else if (m == "\"tools/call\"") {
+    r = "{\"content\":[{\"type\":\"text\",\"text\":" msg "}],\"isError\":true}"
+  } else {
+    print "{\"jsonrpc\":\"2.0\",\"id\":" id ",\"error\":{\"code\":-32603,\"message\":" msg "}}"
+    exit
+  }
+  print "{\"jsonrpc\":\"2.0\",\"id\":" id ",\"result\":" r "}"
+}
+'
+done

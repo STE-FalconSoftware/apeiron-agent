@@ -2,17 +2,17 @@
   "name": "apeiron",
   "owner": {
     "name": "STE Falcon Software",
-    "url": "https://apeiron-engine.pages.dev"
+    "url": "https://www.apeironengine.com"
   },
   "metadata": {
     "description": "Agent tooling for the Apeiron Engine",
-    "version": "0.2.0"
+    "version": "0.2.2"
   },
   "plugins": [
     {
       "name": "apeiron",
-      "description": "Drive the Apeiron Engine editor from Claude Code: the engine's agent skills, an MCP server that starts the editor for your project on the first call, slash commands, verification agents, a session hook that says which editor belongs to this folder, and a live editor band (selection-aware prompts, readable editor tool rows, one-key Undo turn).",
-      "version": "0.2.0",
+      "description": "Build games in the Apeiron Engine editor from Claude Code: skills for the editor and for game code, an MCP server that opens your project in the editor on the first call, slash commands, checking agents, and a live band with your selection, the running job and one-key Undo turn.",
+      "version": "0.2.2",
       "category": "development",
       "tags": [
         "game-engine",
@@ -21,19 +21,9 @@
         "graphics"
       ],
       "source": "./plugins/apeiron"
-    },
-    {
-      "name": "apeiron-web",
-      "description": "Drive the Apeiron Engine web editor (engine.apeironengine.com) from Claude Code: the same agent skills, recipes and agents as the apeiron plugin, with the hosted relay as its MCP server. Sign in once with /mcp and every browser tab signed into your Apeiron account is reachable. Includes the live editor band (selection-aware prompts, readable editor tool rows, one-key Undo turn).",
-      "version": "0.2.0",
-      "category": "development",
-      "tags": [
-        "game-engine",
-        "mcp",
-        "web",
-        "graphics"
-      ],
-      "source": "./plugins/apeiron-web"
     }
-  ]
+  ],
+  "renames": {
+    "apeiron-web": null
+  }
 }

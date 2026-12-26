@@ -9,9 +9,7 @@ Four things are easy to get wrong, and each one fails in a way that looks like a
 
 - **The session token.** The door is loopback-only, which is not an authorization story, so the
   editor mints a token per run into your user config dir and refuses clients that omit it. It is
-  published **per port**, and the driver reads the one for the port it is talking to. Which port:
-  `$NGINE_MCP_PORT`, else the running-editor registry (`<config>/instances/<pid>.json`) — the
-  editor whose project contains your working directory, or the only editor running.
+  published **per port**, and the driver reads the one for the port it is talking to.
 - **UTF-8 output.** Engine replies contain `—`, `→`, `·`. On a Windows cp1252 console a
   hand-rolled client raises `UnicodeEncodeError` *mid-print*, so a call that **succeeded** looks
   like it crashed. The driver reconfigures its own streams.
@@ -29,7 +27,8 @@ python scripts/driver.py --help
 
 | Command | Does |
 |---|---|
-| `launch [--release] [--auto-port] [--wait N]` | start the editor with the agent door on, wait until it *answers* (reuses a live one) |
+| `launch [--release] [--headless] [--auto-port] [--port N] [--wait N]` | start the editor with the agent door on, wait until it *answers* (reuses a live one). `--headless` = no window (viewport captures work, `shot --ui` does not); `--port N` launches on exactly that port |
+| `port` | the port this driver would use, and where the number came from |
 | `ping` | is an editor listening? exit 0/1 |
 | `status` | the editor's whole context — **always run this first** |
 | `call <op> ['<json>']` | run one op |
@@ -38,9 +37,28 @@ python scripts/driver.py --help
 | `find <query>` | search ops, graph nodes and playbooks together |
 | `recipe [name]` | the editor's built-in task playbooks |
 | `manifest` | `editor.skills_manifest` — digests of the recipes and guides THIS engine ships; compare before trusting cached skill text |
-| `shot <out.png> [--ui] [--width N]` | screenshot to a file (`--ui` = the whole window incl. panels) |
+| `shot <out.png> [--ui] [--width N] [--height N] [--max N] [--no-pin]` | screenshot to a file (`--ui` = the whole window incl. panels; `--no-pin` = whatever size the viewport is, not reproducible) |
 | `batch <file.jsonl>` | many ops over one connection (`{"op":…,"args":…}` per line) |
-| `measure [--off] [--width N] [--height N] [--ev100 N]` | pin capture size and exposure so two plates are comparable; `--off` releases the locks |
+| `measure [--off] [--width N] [--height N] [--ev100 N]` | lock the camera and pin capture size, overlays, exposure and clock so two plates are comparable; `--off` releases the locks |
+| `selftest` | check the driver's config-dir rule (no editor needed) |
+
+## Which port a call goes to
+
+Highest wins:
+
+1. `$NGINE_MCP_PORT`, if you exported it — verbatim. The **only** real isolation between two agents.
+2. The port the last `launch` recorded (`driver.port`, under `logs/` in your user config dir), if an
+   editor still answers on it. That record is per USER, not per project: another agent's `launch`
+   on this machine moves it.
+3. The running-editor registry (`<config>/instances/<pid>.json`): the editor whose project contains
+   your working directory, or the only editor running.
+4. `8731`.
+
+Every subcommand prints `driver: 127.0.0.1:<port>  [<where the number came from>]` on stderr. Read
+it: an op sent to the wrong editor returns a perfectly normal-looking reply. `--auto-port` picks a
+free port but does not reserve it; with another agent on the machine, export the port `launch`
+prints (`NGINE_MCP_PORT=…`) or use `launch --port N`. An editor started on an explicit port it
+cannot bind exits (code 78) rather than running without its door.
 
 ## Finding the editor
 

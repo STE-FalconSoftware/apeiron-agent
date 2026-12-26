@@ -1,13 +1,13 @@
 {
   "name": "apeiron",
   "displayName": "Apeiron Engine",
-  "version": "0.2.0",
-  "description": "Drive the Apeiron Engine editor from Claude Code: the engine's agent skills, an MCP server that starts the editor for your project on the first call, slash commands, verification agents, a session hook that says which editor belongs to this folder, and a live editor band (selection-aware prompts, readable editor tool rows, one-key Undo turn).",
+  "version": "0.2.2",
+  "description": "Build games in the Apeiron Engine editor from Claude Code: skills for the editor and for game code, an MCP server that opens your project in the editor on the first call, slash commands, checking agents, and a live band with your selection, the running job and one-key Undo turn.",
   "author": {
     "name": "STE Falcon Software",
-    "url": "https://apeiron-engine.pages.dev"
+    "url": "https://www.apeironengine.com"
   },
-  "homepage": "https://apeiron-engine.pages.dev",
+  "homepage": "https://www.apeironengine.com",
   "repository": "https://github.com/STE-FalconSoftware/apeiron-agent",
   "license": "MIT OR Apache-2.0",
   "keywords": [
@@ -19,7 +19,8 @@
     "agent"
   ],
   "metadata": {
-    "engine": ">=0.2.0-preview.1 <0.3.0"
+    "engine": ">=0.2.0-preview.11, <0.3.0",
+    "package_stamp": "cc53dc42929d8579"
   },
   "types": "./types/index.d.ts"
 }

@@ -1,155 +1,109 @@
 # Apeiron for Claude Code
 
-The official Claude Code marketplace for the Apeiron Engine. It carries **two plugins** with the same
-skills, recipes and agents; they differ only in which editor they reach:
+The official Claude Code marketplace of the Apeiron Engine. It has one plugin, `apeiron`: the engine's
+agent skills, an MCP server that opens your project in the editor, slash commands, three checking agents
+and a live band above the prompt.
 
-| Plugin | Reaches | MCP server | You need |
-|---|---|---|---|
-| **`apeiron`** | the editor installed on this PC | `ngine mcp bridge` (local, starts the editor for your project) | the Apeiron Engine installed |
-| **`apeiron-web`** | the web editor at [engine.apeironengine.com](https://engine.apeironengine.com), in your browser | the hosted relay, `https://relay.apeironengine.com/mcp` (signed in with your Apeiron account) | nothing else |
+## Install
 
-From the first prompt your agent knows the editor, follows the engine's own workflows, and drives the
-scene with measured evidence.
+1. Install the engine from [www.apeironengine.com/download](https://www.apeironengine.com/download). It puts
+   the `ngine` command on your PATH.
+2. In a terminal:
 
-## Install — the installed editor (`apeiron`)
+   ```
+   claude plugin marketplace add STE-FalconSoftware/apeiron-agent
+   claude plugin install apeiron@apeiron
+   ```
 
-You need the Apeiron Engine installed first (the installer puts the `ngine` command on your PATH; the
-launcher's **Connect your AI agent** card runs these two commands for you). In a terminal:
+3. Restart Claude Code in your project's folder and run `/apeiron:status`.
 
-```
-claude plugin marketplace add STE-FalconSoftware/apeiron-agent
-claude plugin install apeiron@apeiron
-```
+The first `ngine` call opens the editor on that folder's project; the editor it opened closes when the
+session ends. There are no ports or tokens to set up.
 
-(or `/plugin marketplace add …` and `/plugin install …` inside Claude Code). Restart Claude Code. The
-first time your agent calls an `ngine.*` tool, the editor opens on the project in the folder you
-started Claude Code in — and closes again when the session ends. Nothing to configure: no ports, no
-tokens, no config files. The launcher keeps the plugin current after each engine update
-(`claude plugin marketplace update apeiron`). Without the plugin,
-`ngine mcp install --client claude-code --scope user --skills` registers the same MCP server and skills
-from the installed engine; Codex, Cursor, Gemini CLI and VS Code use `ngine mcp install --client <name>`.
+**Sign in once.** The editor answers an agent only while it is signed in to your Apeiron account. Your agent
+starts the sign-in and gives you a link and a code to approve, or use the account chip ▸ **Sign in** in the
+editor.
 
-## Install — the web editor (`apeiron-web`)
-
-Nothing to install but the plugin:
+**Keep it up to date.** Claude Code does not update third-party marketplaces by itself. Turn that on in
+`/plugin` ▸ Marketplaces ▸ apeiron ▸ Enable auto-update, or run this after each engine update:
 
 ```
-claude plugin marketplace add STE-FalconSoftware/apeiron-agent
-claude plugin install apeiron-web@apeiron
+claude plugin update apeiron@apeiron
 ```
 
-Then in Claude Code run `/mcp`, choose **apeiron-web**, choose **Authenticate**, and sign in with your
-Apeiron account in the page that opens. Open [engine.apeironengine.com](https://engine.apeironengine.com)
-and sign in there with the same account: every signed-in tab is reachable by your agent with nothing
-pasted (`tab.list` lists them, `tab.attach` picks one). `/apeiron-web:connect-web` walks through it;
-`/apeiron-web:status` diagnoses it. Agents other than Claude Code use the tab's **Help > Connect AI
-Agent** (a key-paired command) instead.
+**Other clients.** `ngine mcp install --client <name>` registers the same server and skills for Codex, Cursor,
+Gemini CLI, VS Code and others; `ngine mcp install --client claude-code --scope user --skills` does it for
+Claude Code without the plugin. Use one or the other, not both.
 
-From an engine source checkout (developers): `/plugin marketplace add ./` then
-`/plugin install apeiron@apeiron-dev` (or `apeiron-web@apeiron-dev`).
+## The web editor
+
+Run `/apeiron:connect-web` to pair Claude Code with the editor open in a browser on this computer. The
+[browser pairing guide](https://engine.apeironengine.com/agents.md) has the commands. The engine must be
+installed here too, because the bridge comes with it.
 
 ## What is in it
 
 | Piece | What it does |
 |---|---|
-| **MCP server `ngine`** (`.mcp.json`) | `ngine mcp bridge --stdio --autolaunch`: the version-agnostic launcher. It picks the engine version your project is pinned to (else the newest installed), attaches to the editor already open on this folder's project (or starts one) and closes an editor it started when your session ends. It keeps working after an engine upgrade. |
-| **Skills** `apeiron-editor`, `apeiron-game-code` | The engine's agent skills, copied verbatim from the package the engine ships. They route into the engine's own live recipes and guides (`ngine.recipes`, `ngine.guide`), which always match the installed version. |
-| **Recipe skills** `recipe-<name>` | One generated stub per authoring and gameplay recipe the engine carries (table below), so Claude Code's own skill matching can pick the right workflow. A stub is a pointer: it tells the agent to load the real recipe from the running editor. |
-| **Slash commands** (skills, user-invoked) | `/apeiron:status` (diagnose every link, with fixes), `/apeiron:launch`, `/apeiron:new-project`, `/apeiron:lookdev`, `/apeiron:report-issue` (files the report with the Apeiron team from the editor — never on GitHub), `/apeiron:connect-web` (pair a browser tab through the `apeiron-web` plugin). |
-| **Agents** | `verifier` (read-only checks with measurements), `lookdev-judge`, `docs-scout`. |
-| **SessionStart hook** | Runs `ngine mcp bridge --context` and tells the session which editor, if any, belongs to this folder (at most 40 lines). |
-| **Live editor mod** (`hooks/live.tsx`) | A Claude Code hooks module. A band above the prompt shows the open level, play state, what you have selected (by name) and the agent's running job. Each prompt quietly carries your selection and camera, so "make **this** bigger" or "put a campfire **here**" needs no follow-up question. Editor tool calls read as actions with the editor's own one-line answer instead of JSON. After a turn that changed the scene, **Undo turn** (`u`) reverts exactly that turn's edits on the agent's own undo history (never the edits you made yourself, even mid-turn) and tells the agent it happened. `/apeiron:editor` connects and shows what the editor has open. The mod never starts an editor on its own. |
+| **MCP server `ngine`** | Runs `ngine mcp bridge`: picks the engine version your project is pinned to (else the newest), attaches to the editor open on this folder's project or starts one, and keeps working after an engine update. |
+| **Skills** `apeiron-editor`, `apeiron-game-code` | How to drive the editor, and how to write game code in Rust modules. |
+| **Area skills** and **`recipes`** | One skill per focus area and one index. They point the agent at the workflows the running editor serves, which always match your version. |
+| **Agents** | `verifier` (checks a change with measured values), `lookdev-judge` (scores a capture against a reference), `docs-scout` (finds the op or recipe for a task). |
+| **Session hook** | Tells a new session which editor belongs to this folder. |
+| **Live band** | Shows the open level, play state, your selection and the running job. Your prompts carry the selection and camera, so "make **this** bigger" works. **Undo turn** (`u`) reverts exactly the agent's last turn, never your own edits. It only reads until you press something; it never starts an editor on its own. |
 
-`apeiron-web` carries the same skills, recipe stubs and agents (generated from the same sources), its own
-three commands (`/apeiron-web:connect-web`, `/apeiron-web:status`, `/apeiron-web:report-issue`), the relay as
-an HTTP MCP server with MCP OAuth, the same live editor mod (`/apeiron-web:editor`), and no SessionStart hook
-(there is no local editor to look for).
+| Command | What it does |
+|---|---|
+| `/apeiron:status` | Checks every link and names the fix for what is broken |
+| `/apeiron:editor` | Connects and shows what the editor has open |
+| `/apeiron:launch [folder]` | Starts the editor, or finds the one already open |
+| `/apeiron:new-project <name> [template]` | Creates a project and opens it |
+| `/apeiron:lookdev [image]` | Compares the view with a reference image, with numbers |
+| `/apeiron:connect-web` | Pairs with the web editor |
+| `/apeiron:report-feedback` | Drafts a bug report or suggestion; you read it and press Send in the editor |
 
-The mod's tests run against Claude Code itself with a fake editor:
-`claude plugin test sdk/claude-plugin/plugins/apeiron`.
+<!-- recipes:begin (generated by the engine's skill generator) -->
 
-## Recipe skills
+| Area skill | Area brief it loads | Recipes it routes to |
+|---|---|---|
+| `area-characters` | `areas/characters` | 5 |
+| `area-environment` | `areas/environment` | 9 |
+| `area-gameplay` | `areas/gameplay` | 8 |
+| `area-lighting-lookdev` | `areas/lighting-lookdev` | 3 |
+| `area-materials` | `areas/materials` | 2 |
+| `area-procedural-modeling` | `areas/procedural-modeling` | 3 |
+| `area-reference-recreation` | `areas/reference-recreation` | 4 |
+| `area-vfx` | `areas/vfx` | 1 |
 
-The engine compiles its task playbooks (`ngine.recipes`) into the editor. Each authoring and gameplay
-recipe has a generated skill here, named `recipe-<name>`, whose description is the recipe's own and
-whose body says to run `ngine.recipes {name: "<id>"}`. The recipe text is never copied, so a stub
-cannot go stale against your engine; only its one-line description can. The session-discipline
-recipes (`ngine/00-orientation` to `ngine/04-conventions`) have no stub of their own: `apeiron-editor`
-routes to them, and its `references/recipes.md` says which recipe answers which task.
-
-<!-- recipes:begin (generated by scripts/gen_sdk_skills.py) -->
-
-| Domain | Stub skill | Recipe it points at | Ops it names |
-|---|---|---|---|
-| authoring | `recipe-character-rig` | `authoring/character-rig` | 85 |
-| authoring | `recipe-cinematic-sequence` | `authoring/cinematic-sequence` | 25 |
-| authoring | `recipe-lighting` | `authoring/lighting` | 28 |
-| authoring | `recipe-lookdev` | `authoring/lookdev` | 21 |
-| authoring | `recipe-loom-kitbash-architecture` | `authoring/loom-kitbash-architecture` | 25 |
-| authoring | `recipe-loom-subassets` | `authoring/loom-subassets` | 12 |
-| authoring | `recipe-material-graph` | `authoring/material-graph` | 22 |
-| authoring | `recipe-motion-generation` | `authoring/motion-generation` | 20 |
-| authoring | `recipe-pose-by-text` | `authoring/pose-by-text` | 18 |
-| authoring | `recipe-post-process` | `authoring/post-process` | 23 |
-| authoring | `recipe-procedural-cliffs` | `authoring/procedural-cliffs` | 14 |
-| authoring | `recipe-rig-verify-fix` | `authoring/rig-verify-fix` | 22 |
-| authoring | `recipe-scene-recreation` | `authoring/scene-recreation` | 20 |
-| authoring | `recipe-source-control` | `authoring/source-control` | 12 |
-| authoring | `recipe-terrain-erosion` | `authoring/terrain-erosion` | 6 |
-| authoring | `recipe-terrain-slab-lookdev` | `authoring/terrain-slab-lookdev` | 0 |
-| authoring | `recipe-terrain-worldgraph` | `authoring/terrain-worldgraph` | 10 |
-| authoring | `recipe-texture-graph` | `authoring/texture-graph` | 15 |
-| authoring | `recipe-vfx-from-reference` | `authoring/vfx-from-reference` | 20 |
-| gameplay | `recipe-abilities-and-state-trees` | `gameplay/abilities-and-state-trees` | 15 |
-| gameplay | `recipe-blueprints` | `gameplay/blueprints` | 17 |
-| gameplay | `recipe-multiplayer` | `gameplay/multiplayer` | 35 |
-| gameplay | `recipe-play-step-verify` | `gameplay/play-step-verify` | 9 |
-| gameplay | `recipe-rhai-scripting` | `gameplay/rhai-scripting` | 11 |
+Every recipe is also listed by the `recipes` skill.
 
 <!-- recipes:end -->
 
-The engine developer's own skills (`.claude/skills/ngine-*`: building, verifying and landing engine
-changes) are deliberately NOT part of this plugin. They describe the engine's source checkout, which a
-customer does not have.
+## When something does not work
 
-## Version handshake
+Run `/apeiron:status` first (or `ngine doctor` in a terminal).
 
-`plugins/apeiron/.claude-plugin/plugin.json` records the engine range its skills were written for
-(`metadata.engine`). The server entry hands the same range to the bridge; when the running engine is
-outside it, the bridge adds a SKILL MISMATCH warning to the session's instructions — once — and the
-skills tell the agent to prefer the live surface. `editor.skills_manifest` returns digests of the
-recipes and guides the running engine ships.
+- **The only tool is `engine_unavailable`.** No engine was found on PATH or in the default install folder.
+  Its text says why. Install the engine, then `/mcp` ▸ `ngine` ▸ Reconnect. The plugin itself never downloads
+  or installs anything.
+- **`not_entitled`.** The editor is not signed in; see [Install](#install).
+- **SKILL MISMATCH.** The plugin and the engine are too far apart. The message says which one to update.
+- **Two `ngine` servers in `/mcp`.** Projects made by the engine register the same server for clients without
+  the plugin. Keep the plugin's and turn the project's off in `.claude/settings.local.json`:
+
+  ```
+  { "disabledMcpjsonServers": ["ngine"] }
+  ```
+
+  Remove a user entry with `claude mcp remove ngine --scope user`.
 
 ## Permissions
 
-A plugin cannot ship a permission allowlist, so nothing here is pre-approved. Claude Code will ask
-before an `ngine.*` tool runs the first time. The engine's discovery tools (`ngine.guide`,
-`ngine.catalog`, `ngine.describe`, `ngine.find`, `ngine.search`, `ngine.recipes`) only read;
-destructive ops carry the MCP `destructiveHint`, so Claude Code keeps prompting for them. Approve
-the discovery tools once in your own settings if you want fewer prompts.
+Claude Code asks before an `ngine` tool runs the first time; the plugin pre-approves only the one read that
+`/apeiron:editor` makes and the `ngine` checks of `/apeiron:status` and `/apeiron:launch`. The discovery tools
+(`ngine.guide`, `ngine.describe`, `ngine.search`, `ngine.recipes`) only read, so you can allow them for good.
+The three agents cannot edit files, and are told to use read-only ops. Editor Preferences ▸ Agent Door sets
+which actions the editor itself asks you about.
 
-## Not covered here
-
-- The Stop-hook ledger of unverified writes is not shipped yet.
-- No background monitor (`experimental.monitors`) is declared. Claude Code marks that field experimental, and a
-  monitor is only worth its context cost if something streams a line worth interrupting for; the editor
-  has no such stream (`ngine mcp status` and `/apeiron:status` answer on demand), so a monitor would be
-  noise, not a capability.
-- On Windows the plugin's server entry names `ngine` directly, and Claude Code spawns it without a
-  shell. The installer therefore puts a REAL `ngine.exe` (a copy of the CLI) in `<root>\bin\`, on your
-  PATH — not a `.cmd` forwarder, which a no-shell spawner cannot run. **UNVERIFIED:** this has not been
-  run on a real Windows install with a real Claude Code; if `ngine` does not start, run
-  `ngine mcp install --client claude-code --scope user` from a terminal (it writes whichever spelling
-  your PATH resolves) and `ngine doctor` to see which link is broken.
-- The `verifier` and `lookdev-judge` agents are ADVISORY about being read-only: their instructions say
-  to call only read ops, but Claude Code cannot restrict an agent to the engine's `readOnlyHint` ops
-  (the engine's tools are the meta tools `ngine.call` / `ngine.batch`, which carry write ops too).
-  Do not treat them as a safety boundary.
-
-## Generated, not hand-edited
-
-The files under `plugins/apeiron/skills/`, `plugins/apeiron/.claude-plugin/plugin.json`,
-`plugins/apeiron/.mcp.json` and both `marketplace.json` files are generated from the engine
-repository by `python scripts/gen_sdk_skills.py`; `--check` (run by the pre-push hook) byte-compares
-them. The command skills (`skills/status`, `launch`, `new-project`, `lookdev`, `report-issue`), agents, hook and this README are edited in place. To publish, run
-`python scripts/gen_sdk_skills.py --plugin <checkout of the public repo>` and commit there.
+Questions and ideas: [issues](https://github.com/STE-FalconSoftware/apeiron-agent/issues) (public).
+Private: support@apeironengine.com.

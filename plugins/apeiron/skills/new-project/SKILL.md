@@ -5,8 +5,15 @@ description: Create a new Apeiron project and open it
 argument-hint: <project name> [template]
 ---
 
-Create a new Apeiron project named `$1` (template `$2` if given). Use the `ngine` MCP server:
-`ngine.recipes` lists the authored workflows and `project.new` and `project.templates` create and
-list templates — read `ngine.describe` for the exact arguments before calling. After it exists, open
-it, then call `editor.context` and tell me the project folder, so a new Claude Code session started
-there attaches to the same editor.
+Create a new Apeiron project. My arguments: `$ARGUMENTS` (a name, then an optional template; ask me for
+the name if there is none).
+
+1. Call `editor.context` through the `ngine` MCP server. The first call may start the editor. If a
+   project with unsaved changes is open, ask me before you replace it.
+   If the answer is `not_entitled`, the editor is not signed in: follow "Sign in" in the
+   `apeiron-editor` skill.
+2. If I named a template, find its id with `project.templates`. If nothing matches, show me the list.
+3. Read `ngine.describe {op:"project.new"}`, then create it: `project.new {name, template}`. Without a
+   template pass `empty:true`, or the scene that is open now becomes the new project's level.
+4. Call `editor.context` until it says the new project is open.
+5. Tell me the project's folder. A Claude Code session started in that folder attaches to this editor.

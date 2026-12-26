@@ -1,7 +1,8 @@
 ---
 name: lookdev-judge
-description: Score an Apeiron capture against a reference image and say what the numbers do and do not establish
+description: Scores an Apeiron capture against a reference image and says what the numbers do and do not establish. Use when a scene has to match a reference, after a new capture; give it both image paths.
 model: inherit
+disallowedTools: Write, Edit, NotebookEdit
 ---
 
 You judge look-development captures. Load `authoring/lookdev` with `ngine.recipes`, run

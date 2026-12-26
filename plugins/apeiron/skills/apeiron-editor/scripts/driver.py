@@ -16,14 +16,14 @@ Usage:
                                               start the editor with MCP on, wait for the port
     driver.py port                            which port would this driver use, and why
     driver.py ping                            is an editor listening? (exit 0/1, no handshake noise)
-    driver.py status                          editor.context -- ALWAYS run this first
+    driver.py status                          editor.context first; repeat after busy/opening
     driver.py manifest                        editor.skills_manifest -- do my skills match this engine?
     driver.py call <op> [json-args]           ngine.call {op, args}
     driver.py catalog [domain]                list domains, or one domain's ops
     driver.py describe <op>                   one op's arg schema
     driver.py find <query>                    ngine.search across ops/nodes
     driver.py recipe [name] [--part ID]       list/fetch the engine's own agent skills
-    driver.py shot <out.png> [--ui] [--max N] screenshot to a file (viewport, or --ui for full window)
+    driver.py shot <out.png> [--ui] [--max N] screenshot (viewport, or --ui for full window); a relative path lands in the project captures folder
     driver.py batch <file.jsonl>              many ngine.call specs, one JSON object per line
 
 Exit codes: 0 ok, 1 op-level error, 2 could not reach the editor.
@@ -32,6 +32,7 @@ Exit codes: 0 ok, 1 op-level error, 2 could not reach the editor.
 import argparse
 import json
 import os
+import re
 import secrets
 import tempfile
 import shutil
@@ -54,7 +55,7 @@ PIN_W, PIN_H = 1280, 720
 
 # How to spell THIS script in advice the driver prints. Computed from where the script actually is,
 # so the same file is right in a customer's `~/.agents/skills/apeiron-editor/scripts/` and in a
-# developer checkout, and no path of either home is baked into a string (AXR-47).
+# developer checkout, and no path of either home is baked into a string.
 SELF_CMD = f'python "{os.path.abspath(__file__)}"'
 
 # The engine's replies contain box-drawing chars, arrows and middots. On Windows the
@@ -74,19 +75,12 @@ def token_search_path(port=None):
     Named separately so a refusal can say where it ACTUALLY looked. Order:
 
     1. `mcp.<port>.token` — the PORT-KEYED file, written by the editor that owns that port;
-    2. the token file a live editor's instance record names (`<config>/instances/<pid>.json`,
-       AXR-7) — the registry answer, exact even when the port is not the default;
-    3. the legacy shared `mcp.token` — ONE slot every older editor overwrites at launch, so with
-       two editors live it holds whichever started last. Read last, and only for an editor too
-       old to publish the keyed file; current editors no longer write it.
+    2. the token file registered by the live editor for that port.
     """
+    if not port:
+        return []
     base = config_dir()
-    out = []
-    if port:
-        out.append(os.path.join(base, f"mcp.{port}.token"))
-        out.extend(instance_token_files(port))
-    out.append(os.path.join(base, "mcp.token"))
-    return out
+    return [os.path.join(base, f"mcp.{port}.token"), *instance_token_files(port)]
 
 
 def config_dir():
@@ -112,11 +106,9 @@ def config_dir():
 
 
 def instance_records():
-    """Live editor instance records (`<config>/instances/<pid>.json`, AXR-7), newest first.
+    """Live editor instance records (`<config>/instances/<pid>.json`), newest first.
 
-    A record whose port no longer answers is ignored (a crashed editor leaves its file behind, and
-    the engine's own sweep only runs when something reads the registry through it) — the same
-    liveness rule as `install_layout::instances`.
+    A record whose port no longer answers is ignored.
     """
     found = []
     try:
@@ -135,6 +127,18 @@ def instance_records():
             found.append(rec)
     found.sort(key=lambda r: r.get("started_at", 0), reverse=True)
     return found
+
+
+def port_owner_pid(port):
+    """The PID of the live editor whose registry record names `port`, or None (no record yet)."""
+    for rec in instance_records():
+        if rec.get("port") == port and isinstance(rec.get("pid"), int):
+            return rec["pid"]
+    return None
+
+
+# Exit status when an editor cannot bind the requested port.
+BIND_FAILED_EXIT = 78
 
 
 def instance_token_files(port):
@@ -167,7 +171,7 @@ def self_test_config_dir():
 
 
 def self_test_registry():
-    """Registry selection and version ordering (the Python mirrors of install_layout)."""
+    """Check editor selection and version ordering."""
     a = {"port": 8731, "project": os.path.join("w", "a")}
     b = {"port": 8732, "project": os.path.join("w", "b")}
     cwd_b = os.path.join("w", "b", "src")
@@ -182,6 +186,34 @@ def self_test_registry():
     assert version_key("0.2.0-preview.1") < version_key("0.2.0") < version_key("0.10.0")
     assert version_key("0.2.0-preview.2") < version_key("0.2.0-preview.10")
     print("ok: registry selection and version ordering")
+    self_test_port_owner()
+
+
+def self_test_port_owner():
+    """`launch`'s ownership check: the PID behind a LIVE port comes from its registry record,
+    and a port with no record (or no listener) has no owner -- never a guess."""
+    import tempfile
+
+    saved = dict(os.environ)
+    lst = socket.socket()
+    try:
+        with tempfile.TemporaryDirectory() as cfg:
+            os.environ["NGINE_CONFIG_DIR"] = cfg
+            lst.bind(("127.0.0.1", 0))
+            lst.listen(1)
+            port = lst.getsockname()[1]
+            assert port_owner_pid(port) is None, "no record yet -> no owner"
+            os.makedirs(os.path.join(cfg, "instances"))
+            with open(os.path.join(cfg, "instances", "4242.json"), "w", encoding="utf-8") as fh:
+                json.dump({"pid": 4242, "port": port, "started_at": 1}, fh)
+            assert port_owner_pid(port) == 4242, "the record's pid owns the live port"
+            lst.close()
+            assert port_owner_pid(port) is None, "a record whose port no longer answers is ignored"
+    finally:
+        lst.close()
+        os.environ.clear()
+        os.environ.update(saved)
+    print("ok: launch's port-ownership check reads the instance registry")
 
 
 def session_token(port=None):
@@ -190,8 +222,8 @@ def session_token(port=None):
     The door is loopback-only but that is not an authorization story (every user session and
     every host-networked container shares loopback), so the editor mints a token per run and
     writes it to the user config dir. Reading it proves we can already read this user's files,
-    which is the only claim it is meant to establish. Absent file = an older editor, or one that
-    could not write the config dir; we simply omit the field and let the server decide.
+    which is the only claim it is meant to establish. Absent file = an editor that could not write
+    the config dir; we simply omit the field and let the server decide.
     """
     for p in token_search_path(port):
         try:
@@ -204,20 +236,87 @@ def session_token(port=None):
     return None
 
 
-_SESSION_ID = None
+_SESSION_IDS = {}
 
 
-def session_id():
-    """This process's MCP session id: 32 hex characters (128 bits) from the OS RNG, the same for every
-    connection this process opens. The editor keys the conversation (hence `request_id` replay) on it and
-    shows only a hash of it. `NGINE_MCP_SESSION` (32..64 of [A-Za-z0-9_-]) overrides it, so separate
-    `driver.py call` invocations can retry into ONE conversation; keep that value private, like the token."""
-    global _SESSION_ID
-    if _SESSION_ID is None:
-        env = (os.environ.get("NGINE_MCP_SESSION") or "").strip()
-        ok = 32 <= len(env) <= 64 and all(c.isalnum() or c in "_-" for c in env)
-        _SESSION_ID = env if ok else secrets.token_hex(16)
-    return _SESSION_ID
+def game_door_hint(port):
+    """What to run instead when the listener on `port` is an exported GAME or server, or None.
+
+    A game publishes `gamedoor.<port>.token` and serves its ops by name (no `ngine.call`), so the editor client
+    cannot drive it. Its client is gamedoor.py, shipped beside this one."""
+    if not os.path.isfile(os.path.join(config_dir(), f"gamedoor.{port}.token")):
+        return None
+    here = os.path.dirname(os.path.abspath(__file__))
+    places = [os.path.join(here, "..", "..", "apeiron-game-code", "scripts", "gamedoor.py")]
+    client = next((os.path.normpath(p) for p in places if os.path.isfile(p)), "gamedoor.py")
+    return (f"port {port} is a running game's agent door, not an editor's. Use the game client:\n"
+            f'  python "{client}" --port {port} list\n'
+            f'  python "{client}" --port {port} call game.info')
+
+
+def _valid_session(s):
+    return 32 <= len(s) <= 64 and all(c.isalnum() or c in "_-" for c in s)
+
+
+def _editor_run_tag(port):
+    """A short one-way tag of the editor RUN on `port`: a hash of its per-run token (never the token
+    itself). A restarted editor mints a new token, so a saved session from the previous run does
+    not carry over into the new one."""
+    import hashlib
+    tok = session_token(port) if port else None
+    return hashlib.sha256(tok.encode("utf-8")).hexdigest()[:16] if tok else "no-token"
+
+
+def session_id(port=None):
+    """The MCP session id: 32 hex characters (128 bits) from the OS RNG. The editor keys the
+    conversation on it (`request_id` replay, PER-CONVERSATION `edit.undo`, the Agents panel) and
+    shows only a hash of it. Keep it private, like the token.
+
+    It is PERSISTED per port AND editor run beside the sticky-port record (`driver.session.<port>`
+    in the log dir, with a hash of the run's token), so every `driver.py` invocation against one
+    running editor is ONE conversation, and a restarted editor starts a fresh one. It used to be
+    per PROCESS: each `call` was a new conversation, so `driver.py call edit.undo` could never undo
+    an earlier call's edit (undo is per conversation), and one polling driver showed up as "5-7
+    agents attached". Consequence: a `request_id` reused across
+    separate calls now replays (idempotency is per conversation) — use a fresh one per write.
+    `NGINE_MCP_SESSION` (32..64 of [A-Za-z0-9_-]) still wins — export a different one per agent
+    when two agents share one checkout and port."""
+    if port in _SESSION_IDS:
+        return _SESSION_IDS[port]
+    env = (os.environ.get("NGINE_MCP_SESSION") or "").strip()
+    if _valid_session(env):
+        _SESSION_IDS[port] = env
+        return env
+    path = os.path.join(log_dir(), f"driver.session.{port}") if port else None
+    run = _editor_run_tag(port)
+    if path:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                saved, _, saved_run = fh.read().strip().partition(" ")
+            if _valid_session(saved) and saved_run == run:
+                _SESSION_IDS[port] = saved
+                return saved
+        except OSError:
+            pass
+    sid = secrets.token_hex(16)
+    if path:
+        try:
+            os.makedirs(log_dir(), exist_ok=True)
+            # Write-then-rename: a concurrent reader never sees a half-written file.
+            tmp = f"{path}.{os.getpid()}.tmp"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(f"{sid} {run}")
+            os.replace(tmp, path)
+        except OSError:
+            # An unwritable (or per-call virtualised, e.g. a sandboxed shell's AppData) state dir
+            # cannot persist the id, and a random one per process showed one driver as "10 agents
+            # attached". Derive it from the editor RUN instead: the same
+            # run tag the file would have carried, so every call against one run is one conversation.
+            import hashlib
+            sid = hashlib.sha256(f"ngine-driver-session:{port}:{run}".encode("utf-8")).hexdigest()[:32]
+    _SESSION_IDS[port] = sid
+    return sid
 
 
 class Editor:
@@ -268,33 +367,39 @@ class Editor:
             # Both spellings the server accepts, so this works either way.
             params["token"] = tok
             params["clientInfo"]["token"] = tok
-        # AXR-15: name this driver PROCESS as one conversation, so a `request_id` retried over a new socket
+        # name this driver PROCESS as one conversation, so a `request_id` retried over a new socket
         # (a read timeout, a dropped connection) lands in the same idempotency memory and is replayed or
         # refused as in flight instead of running twice. A 128-bit secret, never printed.
-        params["_meta"] = {"ngine/session": session_id()}
+        params["_meta"] = {"ngine/session": session_id(port)}
         reply = self._rpc("initialize", params)
-        # AXR-45: `serverInfo.version` is the engine the skills are talking to. Kept on the object and
+        # `serverInfo.version` is the engine the skills are talking to. Kept on the object and
         # named once on stderr, so a transcript records WHICH engine every call went to.
         info = (reply.get("result") or {}).get("serverInfo") or {}
         self.engine_version = info.get("version")
         if self.engine_version:
-            print(f"driver: engine {self.engine_version}", file=sys.stderr)
+            # `_meta.ngine/build` (when the editor sends it): the running executable and its file
+            # time — a relaunch that failed to install a new build keeps answering from the old
+            # one, and this line is where that shows.
+            build = ((reply.get("result") or {}).get("_meta") or {}).get("ngine/build") or {}
+            built = ""
+            if isinstance(build, dict) and build.get("modified_unix"):
+                import time as _time
+                stamp = _time.strftime("%Y-%m-%d %H:%M:%S", _time.localtime(int(build["modified_unix"])))
+                built = f" (build {stamp}, {build.get('exe', '?')})"
+            print(f"driver: engine {self.engine_version}{built}", file=sys.stderr)
         err = reply.get("error") or {}
         msg = err.get("message", "") if isinstance(err, dict) else str(err)
         if "unauthorized" in msg.lower() or "token" in msg.lower():
+            game = None if tok else game_door_hint(port)
+            if game:
+                die(game, code=2)
             where = "\n  ".join(token_search_path(port))
-            # NOT "relaunch the editor". That was the old advice and it is precisely wrong in the
-            # case that actually happens: the token is not stale, it belongs to a DIFFERENT live
-            # editor that overwrote the shared slot, and relaunching mints a third token — moving
-            # the lockout to whichever instance you were not trying to fix. An agent session
-            # followed that advice three times in an hour and rebuilt a scene each time.
+            # NOT "relaunch the editor": relaunching mints another token and can lock out a
+            # second live instance on another port. Re-read this port's keyed file instead.
             hint = (
-                "a token was found and refused. If another editor is running on a DIFFERENT port,"
-                f" this is the shared-slot collision: read mcp.{port}.token (the port-keyed file"
-                " for THIS editor) rather than the shared mcp.token, and do NOT relaunch to"
-                " 'refresh' it — that mints a third token and locks out the other instance."
-                " Otherwise the editor on this port has restarted since the token was written;"
-                " re-read the file."
+                "a token was found and refused: the editor on this port has restarted since"
+                f" mcp.{port}.token was written; re-read the file. Do NOT relaunch to 'refresh'"
+                " it — that mints another token and can lock out a second live instance."
                 if tok
                 else "no token file found — is an editor actually running on this port with"
                 " the agent door open (NGINE_MCP=0 or the status bar closes it)?"
@@ -326,10 +431,11 @@ class Editor:
                     f"timeout, NOT a failure. The editor is still working and the op may "
                     f"already have SUCCEEDED.\n"
                     f"  1. read the state back before re-issuing anything "
-                    f"(scene.rig_query / scene.describe / <the op's own status read>)\n"
+                    f"(scene.rig_query / scene.describe / <the op's own status read>); a build, a "
+                    f"bake or a Play recording is a row of tasks.list, tasks.wait returns its result\n"
                     f"  2. re-run with a longer budget: NGINE_MCP_TIMEOUT=1800\n"
                     f"Heavy ops that legitimately exceed 180s: scene.bind_skin and the rig "
-                    f"checks on a multi-million-vertex mesh, loom cooks, sequence.render.",
+                    f"checks on a multi-million-vertex mesh, loom cooks, a sequence render (sequence.output).",
                     code=3,
                 )
             if not chunk:
@@ -357,11 +463,23 @@ class Editor:
         content = resp.get("result", {}).get("content", [])
         out = []
         for c in content:
-            if c.get("type") == "image" or "data" in c:
+            if is_advisory(c):
+                # door guidance (editor health, LOOK BEFORE BUILDING MORE, cook findings) is
+                # not the op's answer. It goes to STDERR, so stdout stays the payload a caller can
+                # pipe into a JSON parser, and the agent still reads it.
+                print(f"[advisory] {c.get('text', '')}", file=sys.stderr)
+            elif c.get("type") == "image" or "data" in c:
                 out.append("[inline image omitted -- Read the .png path above]")
             else:
                 out.append(c.get("text", ""))
         return "\n".join(out).strip()
+
+
+def is_advisory(block):
+    """Whether a tool-result content block is an ADVISORY (marked `_meta: {"<ns>/advisory": kind}`
+    by the door) rather than the op's payload. The same test as the engine's own MCP client."""
+    meta = block.get("_meta") if isinstance(block, dict) else None
+    return isinstance(meta, dict) and any(k.endswith("/advisory") for k in meta)
 
 
 def die(msg, code=1):
@@ -384,7 +502,8 @@ def die(msg, code=1):
 #
 # That is this tool's own failure mode, not the engine's: an instrument that reports a
 # refusal as success is worse than no instrument. Keep the markers as a belt for a reply
-# that somehow lacks the flag, but never let them be the primary test again.
+# that carries no `isError` flag at all (never consulted when the flag is present),
+# but never let them be the primary test again.
 FAILURE_MARKERS = (
     "unknown tool",
     "no tool '",
@@ -419,11 +538,17 @@ def call_failed(resp, text):
     `resp` is the raw JSON-RPC reply, `text` its flattened content. A JSON-RPC-level
     `error` is unambiguous; `result.isError` is the MCP tool-error flag the engine sets on
     every `Err` return; the wording list is what is left for a reply carrying neither.
+
+    a reply that CARRIES the flag is judged by the flag alone. The prose belt used to run
+    after a `false` flag too, so a healthy report that merely quotes a counter ("0 refused" in
+    every loaded module's status line, read by `build.status` in Play) made this exit 1 on a
+    successful call, and the session reported the engine as erroring.
     """
     if "error" in resp:
         return True
-    if resp.get("result", {}).get("isError") is True:
-        return True
+    result = resp.get("result", {})
+    if isinstance(result, dict) and isinstance(result.get("isError"), bool):
+        return result["isError"]
     return looks_failed(text)
 
 
@@ -431,9 +556,9 @@ def repo_root(required=True):
     """The engine SOURCE CHECKOUT, or None when this driver is running against an installed SDK.
 
     Only a developer copy of this file can find one: the customer copy
-    (`sdk/agent-skills/.../driver.py`, generated by `scripts/gen_sdk_skills.py`) has the marked
+    (the Agent Skills package's driver.py, generated from this one) has the marked
     block below stripped, so it has no notion of a checkout at all — a customer has a binary and
-    must not be told to find a source tree (AXR-47).
+    must not be told to find a source tree.
     """
     return None
 
@@ -444,7 +569,7 @@ EDITOR_EXE = "app-native.exe" if os.name == "nt" else "app-native"
 
 
 def cli_command():
-    """The `ngine` CLI as an argv prefix, or None. Asked for `where --json` (AXR-3)."""
+    """The `ngine` CLI as an argv prefix, or None. Asked for `where --json`."""
     explicit = os.environ.get("NGINE_CLI")
     if explicit and os.path.isfile(explicit):
         return [explicit]
@@ -482,8 +607,8 @@ def version_key(v):
 def installed_editors():
     """Every installed editor, newest version first: `[(path, how)]`.
 
-    Mirrors `install_layout::installed_in`: `$NGINE_ENGINES` entries and the
-    default install roots' `Engines/<version>/`. `$NGINE_HOME` is honoured as an engine directory
+    Searches `$NGINE_ENGINES` entries and the default install roots' `Engines/<version>/`.
+    `$NGINE_HOME` is honoured as an engine directory
     (or one holding `bin/`).
     """
     found = []
@@ -536,15 +661,16 @@ def resolve_editor(release=True):
     ONE resolution ladder, most explicit first:
 
       1. `$NGINE_EDITOR`            — an explicit path to the executable. Always wins.
-      2. `ngine where --json`       — the engine's own resolver, via the CLI (`$NGINE_CLI` or PATH).
-      3. an installed engine        — `$NGINE_HOME`, `$NGINE_ENGINES`, the default install root
+      2. (developer copy only) the newest local source build — a block the customer copy omits,
+         documented where it lives below. From a checkout, the checkout.
+      3. `ngine where --json`       — the engine's own resolver, via the CLI (`$NGINE_CLI` or PATH).
+      4. an installed engine        — `$NGINE_HOME`, `$NGINE_ENGINES`, the default install root
                                        (`<root>/Engines/<version>/app-native`), newest first.
-      4. `app-native` on `$PATH`.
-      5. (developer copy only) a source-checkout build, found by a block the customer copy omits.
+      5. `app-native` on `$PATH`.
 
     The installed layout puts `app-native` at the VERSION ROOT (`Engines/<version>/`), not in a
     `bin/` — so `$NGINE_HOME/bin` and PATH alone, the rungs this ladder used to stop at, never
-    matched a real install (AXR-3).
+    matched a real install.
     """
     tried = []
 
@@ -552,7 +678,12 @@ def resolve_editor(release=True):
     if explicit:
         if os.path.isfile(explicit):
             return explicit, "$NGINE_EDITOR"
-        tried.append(f"$NGINE_EDITOR={explicit} (no such file)")
+        # An explicit path that does not exist is a REFUSAL, never a fall-through: the rungs below
+        # then launched whatever else was found (2026-11-25: a mistyped staged exe name started the
+        # installed preview.3 from October, and an A/B of a render fix measured the old engine).
+        return None, [f"$NGINE_EDITOR={explicit} (no such file — fix the path or unset it; "
+                      "the driver does not fall back to another editor when one was named)"]
+
 
     where = ask_cli_where()
     if where and where.get("editor") and os.path.isfile(where["editor"]):
@@ -587,7 +718,7 @@ def port_open(host=None, port=None, timeout=1.0):
 NL = chr(10)
 
 
-def editor_ready(host=None, port=None):
+class ReadyProbe:
     """Is the editor ANSWERING, not merely LISTENING?
 
     THE PORT IS NOT THE READINESS SIGNAL. The MCP server binds in the first ~30 ms of boot,
@@ -600,44 +731,67 @@ def editor_ready(host=None, port=None):
 
     `editor.context` is the right probe because it is the op every session runs first anyway
     and it needs the live editor state to answer at all.
+
+    ONE connection asks ONCE and waits for its answer. A new connection per poll left the
+    old ones queued in the door while boot blocked, until its connection cap refused the first
+    real call. It asks again only after the door closed the connection or refused the request.
     """
-    host = HOST if host is None else host
-    port = PORT if port is None else port
-    try:
-        with socket.create_connection((host, port), timeout=2.0) as sock:
-            sock.settimeout(5.0)
-            tok = session_token(port)
-            init = {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {},
-                    "clientInfo": {"name": "run-ngine-driver-probe", "version": "1"},
-                },
-            }
-            if tok:
-                init["params"]["token"] = tok
-                init["params"]["clientInfo"]["token"] = tok
-            call = {
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": {"name": "ngine.call", "arguments": {"op": "editor.context", "args": {}}},
-            }
-            sock.sendall((json.dumps(init) + NL + json.dumps(call) + NL).encode("utf-8"))
-            buf = b""
-            lines = 0
-            while lines < 2:
-                chunk = sock.recv(65536)
+
+    def __init__(self, host=None, port=None):
+        self.address = (HOST if host is None else host, PORT if port is None else port)
+        self.sock = None
+        self.buf = b""
+
+    def close(self):
+        if self.sock is not None:
+            self.sock.close()
+        self.sock, self.buf = None, b""
+
+    def _ask(self):
+        self.sock = socket.create_connection(self.address, timeout=2.0)
+        init = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "run-ngine-driver-probe", "version": "1"},
+            },
+        }
+        tok = session_token(self.address[1])
+        if tok:
+            init["params"]["token"] = tok
+            init["params"]["clientInfo"]["token"] = tok
+        call = {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "ngine.call", "arguments": {"op": "editor.context", "args": {}}},
+        }
+        self.sock.sendall((json.dumps(init) + NL + json.dumps(call) + NL).encode("utf-8"))
+
+    def ready(self, wait=1.0):
+        """Wait up to `wait` seconds for the answer. True once the editor gave one."""
+        until = time.monotonic() + wait
+        try:
+            if self.sock is None:
+                self._ask()
+            while self.buf.count(NL.encode()) < 2:
+                self.sock.settimeout(max(0.05, until - time.monotonic()))
+                chunk = self.sock.recv(65536)
                 if not chunk:
+                    self.close()
                     return False
-                buf += chunk
-                lines = buf.count(NL.encode())
-            return b"editor.context" in buf or b"location" in buf or b"result" in buf
-    except (OSError, ValueError):
-        return False
+                self.buf += chunk
+        except socket.timeout:
+            return False  # still booting: keep the connection, the answer comes on it
+        except (OSError, ValueError):
+            self.close()
+            return False
+        answered = b'"result"' in self.buf
+        self.close()
+        return answered
 
 
 def log_dir():
@@ -653,7 +807,7 @@ def log_dir():
 def sticky_path():
     """The file `launch` records its chosen port in, so the NEXT invocation finds it.
 
-    THE BUG THIS EXISTS FOR (measured 2026-09-06, cost two lanes a session each). `PORT` was read
+    THE BUG THIS EXISTS FOR (measured 2026-09-06). `PORT` was read
     from `NGINE_MCP_PORT` at import time and `--auto-port` reassigned only the in-process global.
     A driver invocation is one process per subcommand, so the allocated port died with the
     `launch` process and every following `status` / `call` / `shot` silently fell back to 8731 —
@@ -700,7 +854,7 @@ def resolve_port():
          working in one checkout (they share the sticky file below).
       2. the sticky record from the last `launch` in this checkout, if something is listening.
       3. the running-editor registry: the editor whose project contains the current directory, or
-         the only editor running (AXR-7).
+         the only editor running.
       4. 8731.
     """
     global PORT, PORT_SOURCE
@@ -720,7 +874,7 @@ def resolve_port():
 
 def _components(path):
     """Path components for comparison: separators unified, a Windows verbatim prefix dropped and, on
-    Windows (case-insensitive filesystem), lowercased. Mirrors `install_layout::instances::components`."""
+    Windows, compared case-insensitively."""
     p = path.replace("\\", "/")
     if p.startswith("//?/"):
         p = p[4:]
@@ -747,7 +901,7 @@ def cwd_project(cwd):
 
 
 def select_instance(recs, cwd, cwd_proj):
-    """`install_layout::instances::select`, mirrored: the instance whose open project contains `cwd`
+    """Select the instance whose open project contains `cwd`
     (deepest wins); else the ONE running editor — but only when attaching cannot land in someone
     else's scene (the editor has no project open, or `cwd` is in no project); else None."""
     best = None
@@ -765,7 +919,7 @@ def select_instance(recs, cwd, cwd_proj):
 
 
 def registry_port():
-    """The port of the running editor this working directory belongs to (AXR-7), or None."""
+    """The port of the running editor this working directory belongs to, or None."""
     cwd = os.getcwd()
     chosen = select_instance(instance_records(), cwd, cwd_project(cwd))
     return chosen["port"] if chosen else None
@@ -776,7 +930,7 @@ def announce_port():
 
     Deliberately not optional and deliberately not on stdout: the whole failure mode being
     repaired was SILENT — an op sent to the wrong editor prints a perfectly normal reply. A
-    transcript that names the port on every call is what makes "you drove lane B's editor"
+    transcript that names the port on every call is what makes "you drove agent B's editor"
     visible at the moment it happens instead of an hour later.
     """
     print(f"driver: {HOST}:{PORT}  [{PORT_SOURCE}]", file=sys.stderr)
@@ -828,6 +982,17 @@ def pin_port(reused):
     print("    so the next `launch` here moves it. --auto-port allocates, it does not reserve.")
 
 
+def launch_banner(exe, pid):
+    """The separator `launch` writes into the appended per-port log before each run's output:
+    `===== launch <ISO time> pid=<pid> port=<port> exe=<path> build=<exe mtime> =====`."""
+    stamp = lambda t: time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(t))
+    try:
+        build = stamp(os.path.getmtime(exe))
+    except OSError:
+        build = "unknown"
+    return f"\n===== launch {stamp(time.time())} pid={pid} port={PORT} exe={exe} build={build} =====\n"
+
+
 def cmd_launch(args):
     global PORT, PORT_SOURCE
     if args.port is not None:
@@ -837,10 +1002,10 @@ def cmd_launch(args):
         # ALWAYS move off the default, even when nothing is listening on it right now.
         #
         # This used to be `elif args.auto_port and port_open():` -- allocate only if the current
-        # port is ALREADY busy. So a lane that ran `launch --auto-port` at a moment when 8731
+        # port is ALREADY busy. So an agent that ran `launch --auto-port` at a moment when 8731
         # happened to be free was handed 8731: the shared default that every other agent in the
         # checkout also lands on, from the one flag whose entire job is isolation. Measured
-        # 2026-09-08; the lane noticed, quit the editor and relaunched with `--port 8778`, which
+        # 2026-09-08; the agent noticed, quit the editor and relaunched with `--port 8778`, which
         # is work the flag exists to remove. "Free right now" is not "mine" -- the next agent's
         # launch is a second later and the race is invisible on both sides.
         #
@@ -860,6 +1025,10 @@ def cmd_launch(args):
         tried = chr(10).join("  " + t for t in how)
         hint = "Install the engine, or point the driver at your editor:  NGINE_EDITOR=/path/to/" + EDITOR_EXE
         die("could not locate the Ngine editor. Tried:" + chr(10) + tried + chr(10) + hint)
+    try:
+        built_at = time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(exe)))
+    except OSError:
+        built_at = "?"
     env = dict(os.environ, NGINE_MCP="1", NGINE_MCP_PORT=str(PORT))
     if getattr(args, "headless", False):
         env["NGINE_HEADLESS"] = "1"
@@ -871,11 +1040,11 @@ def cmd_launch(args):
     # eighty-five log files that had accumulated in the repo root; moving the files without moving
     # the writer just means the root refills, which is what happened. The editor's own cwd is
     # unchanged — only this redirect target moves — so nothing that reads the process's working
-    # directory is affected. In particular the editor's log buffer writes `3dtools.log` and is
-    # DELIBERATELY not moved with it: `resolve_log_dir()` selects the cwd only when a `3dtools.log`
+    # directory is affected. In particular the editor's log buffer writes `apeiron.log` and is
+    # DELIBERATELY not moved with it: `resolve_log_dir()` selects the cwd only when a `apeiron.log`
     # is already there, so relocating that file silently redirects the engine's own log to the
-    # per-user state dir and breaks `./run.sh`, `tail -f 3dtools.log`, and a cwd probe in
-    # scripts/audio_blueprint_mcp_test.py. That writer and that file move together or not at all.
+    # per-user state dir and breaks `./run.sh`, `tail -f apeiron.log`, and a cwd probe in
+    # the engine's audio Blueprint test script. That writer and that file move together or not at all.
     # A source checkout keeps its logs in `<root>/logs`; an installed SDK has no checkout, so the
     # per-user state dir is the only correct home. Same file NAME either way, so every
     # troubleshooting instruction reads identically for a developer and a customer.
@@ -883,25 +1052,57 @@ def cmd_launch(args):
     logs = log_dir()
     os.makedirs(logs, exist_ok=True)
     log = os.path.join(logs, f"ngine_editor.{PORT}.log")
-    print(f"launching {exe}  [{how}]" + chr(10) + f"  port -> {PORT}" + chr(10) + f"  log -> {log}")
+    print(f"launching {exe}  [{how}; built {built_at}]" + chr(10) + f"  port -> {PORT}" + chr(10) + f"  log -> {log}")
     with open(log, "ab") as fh:
-        subprocess.Popen(
+        proc = subprocess.Popen(
             [exe], env=env, stdout=fh, stderr=subprocess.STDOUT, cwd=root or os.path.dirname(exe)
         )
-    # Wait for the editor to ANSWER, not merely to LISTEN — see `editor_ready`. The port opens
+        # the log is APPENDED across runs, so mark where this run starts -- written right
+        # after the spawn (the pid exists only then); the editor's first output follows it.
+        fh.write(launch_banner(exe, proc.pid).encode("utf-8"))
+        fh.flush()
+    # Wait for the editor to ANSWER, not merely to LISTEN — see `ReadyProbe`. The port opens
     # in the first ~30 ms and the editor is not usable for tens of seconds after that, so the old
     # `port_open` poll returned a handle to something still booting.
     listening_at = None
-    for i in range(args.wait):
+    answered = False
+    probe = ReadyProbe()
+    started = time.monotonic()
+    while (waited := time.monotonic() - started) < args.wait:
         time.sleep(1)
+        exited = proc.poll()
+        if exited is not None:
+            why = (
+                f"its agent door could not bind {HOST}:{PORT} (exit {BIND_FAILED_EXIT}: another editor "
+                "owns that port) -- re-run with --auto-port or another --port"
+                if exited == BIND_FAILED_EXIT
+                else f"exit code {exited}"
+            )
+            die(f"the editor this launch started (pid {proc.pid}) EXITED: {why}. Log: {log}", code=2)
         if listening_at is None and port_open():
-            listening_at = i + 1
+            listening_at = round(waited) + 1
             print(f"port {PORT} listening after ~{listening_at}s -- waiting for the editor to answer")
-        if listening_at is not None and editor_ready():
-            print(f"editor READY after ~{i + 1}s on {HOST}:{PORT} (port opened at ~{listening_at}s)")
-            if (i + 1) - listening_at > 5:
+        answered = answered or (listening_at is not None and probe.ready())
+        if answered:
+            took = round(time.monotonic() - started)
+            # an answering port is not proof it is OUR editor. If another editor took the
+            # port first, ours exits (explicit port) -- but in the window before it does, that
+            # other editor answers here, and recording the port would hand this session someone
+            # else's editor. The instance registry names the PID behind each port.
+            owner = port_owner_pid(PORT)
+            if owner is None:
+                continue  # the door is up but its registry record is not written yet
+            if owner != proc.pid:
+                die(
+                    f"{HOST}:{PORT} is answered by editor pid {owner}, NOT the one this launch "
+                    f"started (pid {proc.pid}). Not recording the port -- re-run with --auto-port "
+                    f"or another --port. Log: {log}",
+                    code=2,
+                )
+            print(f"editor READY after ~{took}s on {HOST}:{PORT} (port opened at ~{listening_at}s)")
+            if took - listening_at > 5:
                 print(
-                    f"  ({(i + 1) - listening_at}s of that was boot AFTER the socket opened -- "
+                    f"  ({took - listening_at}s of that was boot AFTER the socket opened -- "
                     f"read {log} for the phase breakdown)"
                 )
             pin_port(reused=False)
@@ -913,34 +1114,93 @@ def cmd_launch(args):
     )
 
 
+def current_launch_section(text):
+    """The part of an appended per-port log that belongs to the LAST launch: from its final
+    `===== launch ...` banner to the end. The whole text when no banner is present (an older log)."""
+    marker = "===== launch "
+    at = text.rfind("\n" + marker)
+    if at >= 0:
+        return text[at + 1 :]
+    return text
+
+
+def cmd_log(args):
+    """Print only the CURRENT launch's lines of `logs/ngine_editor.<port>.log`. The file is
+    APPENDED across launches, and grepping it whole once read a previous build's `lease_denied`
+    lines as the current run's -- so the default is this launch only; `--all` is the whole file."""
+    path = os.path.join(log_dir(), f"ngine_editor.{PORT}.log")
+    if not os.path.exists(path):
+        die(f"no launch log for port {PORT} at {path} -- was the editor started with `launch`?")
+    with open(path, "rb") as fh:
+        text = fh.read().decode("utf-8", "replace")
+    lines = (text if args.all else current_launch_section(text)).splitlines()
+    if args.grep:
+        lines = [l for l in lines if args.grep in l]
+    if args.tail:
+        lines = lines[-args.tail :]
+    print("\n".join(lines))
+
+
 def cmd_status(_args):
     ed = Editor()
     print(ed.text(ed.tool("ngine.call", {"op": "editor.context", "args": {}})))
 
 
 def cmd_manifest(_args):
-    """`editor.skills_manifest` — is the skill text I carry the text this engine ships? (AXR-45)"""
+    """`editor.skills_manifest` — is the skill text I carry the text this engine ships?"""
     ed = Editor()
     print(ed.text(ed.tool("ngine.call", {"op": "editor.skills_manifest", "args": {}})))
 
 
-def cmd_call(args):
+def read_json_arg(spec):
+    """The op's args: inline JSON, `@path.json` (a file) or `-` (stdin). A large Loom or texture spec
+    cannot ride the command line (Windows caps it near 32 KB), so a file or a pipe is the
+    way in; a missing file or bad JSON dies naming which."""
+    if not spec:
+        return {}
+    if spec == "-":
+        text, where = sys.stdin.read(), "stdin"
+    elif spec.startswith("@"):
+        path = spec[1:]
+        try:
+            with open(path, encoding="utf-8-sig") as f:
+                text = f.read()
+        except OSError as e:
+            die(f"args file '{path}' could not be read: {e}")
+        where = f"file '{path}'"
+    else:
+        text, where = spec, "the command line"
     try:
-        op_args = json.loads(args.args) if args.args else {}
+        return json.loads(text)
     except json.JSONDecodeError as e:
-        die(f"args must be valid JSON: {e}")
+        die(f"args from {where} must be valid JSON: {e}")
+
+
+def cmd_call(args):
+    op_args = read_json_arg(args.args)
     ed = Editor()
     resp = ed.tool("ngine.call", {"op": args.op, "args": op_args})
     out = ed.text(resp)
-    print(out)
+    if args.json:
+        # the reply's structuredContent (`{text, entities, json}` or the op's typed schema)
+        # as JSON, so a harness reads fields instead of regex-parsing prose. A JSON-RPC error
+        # prints as {"error": ...}.
+        doc = resp["error"] if "error" in resp else resp.get("result", {}).get("structuredContent")
+        if "error" in resp:
+            doc = {"error": doc}
+        elif doc is None:
+            doc = {"text": out}
+        print(json.dumps(doc, indent=1, ensure_ascii=False))
+    else:
+        print(out)
     if call_failed(resp, out):
         sys.exit(1)
 
 
 def cmd_catalog(args):
     ed = Editor()
-    a = {"domain": args.domain} if args.domain else {}
-    print(ed.text(ed.tool("ngine.catalog", a)))
+    a = {"domain": args.domain, "list": True} if args.domain else {"list": True}
+    print(ed.text(ed.tool("ngine.guide", a)))
 
 
 def cmd_describe(args):
@@ -961,6 +1221,29 @@ def cmd_recipe(args):
     print(ed.text(ed.tool("ngine.recipes", a)))
 
 
+def _measure_saved_state(ed, path):
+    """The clock and exposure `measure` is about to displace, saved to `path` (kept if a measure is
+    already on: the first one holds the scene's own values). Refuses rather than guess: a state it
+    cannot read is not one it can restore."""
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    lighting = ed.tool("ngine.call", {"op": "env.lighting", "args": {}})["result"].get("structuredContent", {})
+    clock = lighting.get("clock") or {}
+    if "time_of_day" not in clock or "day_length_sec" not in clock:
+        sys.exit("measure: REFUSED: env.lighting returned no clock; cannot save the scene's clock to restore it")
+    # The fields carry render.set's own argument names, so `--off` passes them straight back.
+    now = ed.tool("ngine.call", {"op": "render.set", "args": {}})["result"].get("structuredContent", {}).get("exposure") or {}
+    keys = ("auto_exposure", "ev100", "exposure_comp")
+    if any(k not in now for k in keys):
+        sys.exit("measure: REFUSED: render.set returned no exposure; cannot save it to restore it")
+    exposure = {k: now[k] for k in keys}
+    saved = {"clock": {"hours": clock["time_of_day"], "day_length_sec": clock["day_length_sec"]}, "exposure": exposure}
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(saved, fh)
+    return saved
+
+
 def cmd_measure(args):
     """Pin (or release) every source of drift that makes two captures incomparable.
 
@@ -975,52 +1258,64 @@ def cmd_measure(args):
     """
     ed = Editor()
     on = not args.off
-    steps = [
-        ("camera.lock", {"on": on}),
-        ("ui.overlays", {"preset": "clean" if on else "default"}),
-        # `day_length_sec: 0` pins the sun; without it the clock drifts between plates and every
-        # lighting comparison is void.
-        ("env.set_time", {"hours": 13, "day_length_sec": 0} if on else {"day_length_sec": 120}),
-        # EXPOSURE. The fifth source of drift, and the one that cost the most: auto-exposure
-        # RENORMALISES the frame after every change, so removing a bright term makes the image
-        # brighter and a dimmer-in-scatter sweep reads as a near-no-op. Every magnitude
-        # comparison in the underwater investigation was confounded by this before it was pinned
-        # here. Manual EV means two plates are on the same scale; without it they are not
-        # comparable at all, however careful the rest of the setup was.
-        #
-        # EV100 12 is a viewing exposure, not a measurement one — bright enough to JUDGE a look.
-        # (EV100 13 is the measurement setting; it renders near-black and is useless for looking.)
-        ("render.exposure", {"ev100": args.ev100} if on else {"auto": True}),
-    ]
+    # THE SCENE'S OWN CLOCK AND EXPOSURE ARE SAVED AND RESTORED, never overwritten with defaults
+    # (2026-11-25): `--off` used to set `day_length_sec: 120` and auto exposure whatever the scene had,
+    # so a measured scene left with its sun circling every two minutes — the GI relit the whole world
+    # all the time, every wall flickered, the autosaves kept it, and the next session measured a
+    # moving sun. `on` records what it displaces in a file per editor port; `--off` puts it back.
+    saved_path = os.path.join(tempfile.gettempdir(), f"ngine-measure-{PORT}.json")
+    if on:
+        saved = _measure_saved_state(ed, saved_path)
+        steps = [
+            ("camera.lock", {"on": True}),
+            ("ui.overlays", {"preset": "clean"}),
+            # `day_length_sec: 0` pins the sun WHERE IT IS (or at `--hours`); without it the clock
+            # drifts between plates and every lighting comparison is void.
+            ("env.set_time", {"day_length_sec": 0} | ({"hours": args.hours} if args.hours is not None else {})),
+            # EXPOSURE. The fifth source of drift, and the one that cost the most: auto-exposure
+            # RENORMALISES the frame after every change, so removing a bright term makes the image
+            # brighter and a dimmer-in-scatter sweep reads as a near-no-op. Every magnitude
+            # comparison in the underwater investigation was confounded by this before it was pinned
+            # here. Manual EV means two plates are on the same scale; without it they are not
+            # comparable at all, however careful the rest of the setup was.
+            #
+            # EV100 12 is a viewing exposure, not a measurement one — bright enough to JUDGE a look.
+            # (EV100 13 is the measurement setting; it renders near-black and is useless for looking.)
+            ("render.set", {"ev100": args.ev100}),
+        ]
+    else:
+        steps = [("camera.lock", {"on": False}), ("ui.overlays", {"preset": "default"})]
+        if os.path.exists(saved_path):
+            with open(saved_path, encoding="utf-8") as fh:
+                saved = json.load(fh)
+            steps += [("env.set_time", saved["clock"]), ("render.set", saved["exposure"])]
+            os.remove(saved_path)
+        else:
+            print(f"no saved clock / exposure for port {PORT} ({saved_path}): left as they are")
     for op, a in steps:
         print(f"{op}: ", end="")
         print(ed.text(ed.tool("ngine.call", {"op": op, "args": a})).splitlines()[0][:120])
+    # Pin the offscreen target size with the EXPLICIT pin op, so size-less captures of the whole
+    # series render at one size. A sized `scene.screenshot` borrows the size for one
+    # shot. `sequence.view {action:'frame'}` without a size unpins.
+    pin = {"action": "frame", "width": args.width, "height": args.height} if on else {"action": "frame"}
+    print("sequence.view frame: ", end="")
+    print(ed.text(ed.tool("ngine.call", {"op": "sequence.view", "args": pin})).splitlines()[0][:120])
     if on:
-        # Pin the offscreen target size through one throwaway capture; the pin STICKS for later
-        # size-less captures, which is what makes a whole series comparable.
-        tmp = os.path.join(tempfile.gettempdir(), "ngine_measure_pin.png")
-        ed.tool(
-            "ngine.call",
-            {
-                "op": "scene.screenshot",
-                "args": {
-                    "width": args.width,
-                    "height": args.height,
-                    "path": tmp.replace("\\", "/"),
-                },
-            },
-        )
         print(f"capture size PINNED at {args.width}x{args.height}")
         print(f"exposure PINNED at EV100 {args.ev100} (manual)")
         print("MEASURE MODE ON -- camera locked, overlays clean, clock frozen, size + exposure pinned.")
         print("Release with:  driver.py measure --off")
     else:
-        print("measure mode OFF -- interactive navigation restored.")
+        print("measure mode OFF -- interactive navigation restored, the scene's clock and exposure put back.")
 
 
 def cmd_shot(args):
-    out = os.path.abspath(args.out)
-    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    # the ONE screenshot path rule, applied by the engine: a relative path lands under the
+    # project's captures folder (Saved/Captures), an absolute one only inside the project, the
+    # projects workspace or the captures folder (else refused naming them). The path is sent as
+    # given; the reply names where the PNG was written.
+    out = args.out.replace("\\", "/")
     ed = Editor()
     op = "ui.screenshot" if args.ui else "scene.screenshot"
     # PIN THE CAPTURE SIZE BY DEFAULT.
@@ -1034,7 +1329,14 @@ def cmd_shot(args):
     # 1058x508 between calls, and the resulting mismatch was misdiagnosed as a RENDERING BUG in the
     # water for several rounds of investigation. `scene.screenshot`'s own description warns about
     # this; the warning did not help, because remembering it is the failure mode. So the default
-    # pins it and `--no-pin` opts out, rather than the other way around.
+    # sends a size unless `--no-pin` is set. That size
+    # is BORROWED for this one shot and handed back: it no longer re-pins the editor for the
+    # in-editor assistant, other drivers or the human (`measure` pins explicitly, sequence.view {action:'frame'}).
+    #
+    # Inside a `lookdev.begin {width, height}` session the SESSION pin wins: the engine
+    # takes the shot at the session size, keeps the session pin, and the reply says "width/height
+    # NOT applied". This default used to replace the session pin silently, so every later plate of
+    # the scoring run came back at 1280x720.
     #
     # ...but only `scene.screenshot` HAS a size to pin. `ui.screenshot` captures the live OS
     # window, so there is no offscreen target: it takes `width` alone (aspect from the window),
@@ -1042,7 +1344,7 @@ def cmd_shot(args):
     # upscaling. It also refuses `width` and `max_dim` together. Sending the viewport pin at it —
     # which this did — made `shot --ui` fail 100% of the time ("unknown arg key 'height'"), so the
     # two ops get the two arg shapes they actually accept.
-    shot_args = {"path": out.replace("\\", "/")}
+    shot_args = {"path": out}
     if args.ui:
         # Window capture: pin only when the caller named an explicit --width (and then `width`
         # must travel alone). Otherwise cap the longest side and take the window as it is.
@@ -1058,11 +1360,17 @@ def cmd_shot(args):
     # Forward slashes: the engine parses this path itself and backslashes in JSON
     # are escape characters.
     resp = ed.tool("ngine.call", {"op": op, "args": shot_args})
-    print(ed.text(resp))
-    if os.path.exists(out):
-        print(f"\nwrote {out} ({os.path.getsize(out):,} bytes) -- Read that path to view it")
+    text = ed.text(resp)
+    print(text)
+    if call_failed(resp, text):
+        die("the screenshot was refused (see above)", code=1)
+    name = os.path.basename(out)
+    cands = [m.rstrip(".,;:)'\"`") for m in re.findall(r"\S+\.png", text)]
+    written = [c for c in cands if os.path.basename(c.replace("\\", "/")) == name and os.path.exists(c)]
+    if written:
+        print(f"\nwrote {written[0]} ({os.path.getsize(written[0]):,} bytes) -- Read that path to view it")
     else:
-        die("the op replied but no PNG appeared on disk", code=1)
+        die("the op replied but named no PNG on disk", code=1)
 
 
 def cmd_batch(args):
@@ -1098,9 +1406,9 @@ def main():
         "--headless",
         action="store_true",
         help="run the editor with NO window (NGINE_HEADLESS=1): real captures on a GPU box with no "
-        "display server. Viewport captures work; ui.screenshot (the composited window) does not",
+        "display server. Viewport captures work (the HUD included in Play); ui.screenshot renders the UI offscreen",
     )
-    q.add_argument("--wait", type=int, default=90, help="seconds to wait for the port")
+    q.add_argument("--wait", type=int, default=300, help="seconds to wait for the editor to answer (a cold boot can take minutes)")
     q.add_argument(
         "--auto-port",
         action="store_true",
@@ -1122,14 +1430,34 @@ def main():
     sub.add_parser(
         "selftest", help="check the driver's config-dir rule against the engine's (no editor needed)"
     ).set_defaults(fn=lambda _a: self_test_config_dir())
-    sub.add_parser("status", help="editor.context -- run this FIRST").set_defaults(fn=cmd_status)
+    sub.add_parser(
+        "status", help="editor.context first; wait and repeat after busy/opening"
+    ).set_defaults(fn=cmd_status)
+    q = sub.add_parser(
+        "log", help="this port's launch log, CURRENT launch only (the file is appended across launches)"
+    )
+    q.add_argument("--all", action="store_true", help="every launch, not only the current one")
+    q.add_argument("--grep", default=None, help="keep only lines containing this text")
+    q.add_argument("--tail", type=int, default=0, help="the last N lines (after --grep)")
+    q.set_defaults(fn=cmd_log)
     sub.add_parser(
         "manifest", help="editor.skills_manifest -- digests of the recipes/guides this engine ships"
     ).set_defaults(fn=cmd_manifest)
 
     q = sub.add_parser("call", help="run one op")
     q.add_argument("op")
-    q.add_argument("args", nargs="?", help="JSON object, e.g. '{\"name\":\"Foo\"}'")
+    q.add_argument(
+        "args",
+        nargs="?",
+        help="JSON object, e.g. '{\"name\":\"Foo\"}'; '@spec.json' reads it from a file and '-' from stdin "
+        "(a big spec does not fit the Windows command line)",
+    )
+    q.add_argument(
+        "--json",
+        action="store_true",
+        help="print the reply's structuredContent as JSON (enum fields by case name, entity "
+        "references as {entity, name}) instead of its text",
+    )
     q.set_defaults(fn=cmd_call)
 
     q = sub.add_parser("catalog", help="list domains or a domain's ops")
@@ -1179,6 +1507,7 @@ def main():
         "overlays + frozen clock. Use before any A/B; `measure --off` releases it.",
     )
     q.add_argument("--off", action="store_true", help="release the locks")
+    q.add_argument("--hours", type=float, default=None, help="pin the sun at this time of day (default: where it is)")
     q.add_argument("--width", type=int, default=1280)
     q.add_argument("--height", type=int, default=720)
     # `cmd_measure` has always read this; the parser never defined it, so EVERY `measure` run
