@@ -12,7 +12,7 @@ for NGINE_BIN in "${NGINE_BIN_DIR:-$HOME/.local/bin}" "${NGINE_PREFIX:-$HOME/.lo
   if [ -x "$NGINE_BIN/ngine" ]; then exec "$NGINE_BIN/ngine" "$@"; fi
 done
 echo "launch-ngine: no ngine on PATH or in the default install folders; serving engine_unavailable" >&2
-NGINE_UNAVAILABLE_MSG='"Apeiron Engine is not available to this session: the `ngine` command is not on PATH and not in the default install folder (~/.local/bin, ~/.local/share/apeiron/bin, or $NGINE_PREFIX/bin)\nWhat to do: run `ngine doctor` (or `ngine where`) in a terminal to see what was searched. If no engine is installed, sign in at https://www.apeironengine.com and run the installer; then reconnect this MCP server (in Claude Code: /mcp, then reconnect ngine) or restart the client."'
+NGINE_UNAVAILABLE_MSG='"Apeiron Engine is not available to this session: the `ngine` command is not on PATH and not in the default install folder (~/.local/bin, ~/.local/share/apeiron/bin, or $NGINE_PREFIX/bin)\nWhat to do: run `ngine doctor` (or `ngine where`) in a terminal to see what was searched. If no engine is installed, sign in at https://www.apeironengine.com and run the installer; then reconnect the ngine server in this client'\''s list of MCP servers, or restart the client."'
 export NGINE_UNAVAILABLE_MSG
 while IFS= read -r line || [ -n "$line" ]; do
   printf '%s\n' "$line" | awk '

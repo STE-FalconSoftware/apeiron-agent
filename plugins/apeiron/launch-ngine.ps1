@@ -7,7 +7,7 @@
 # reason as instructions, one tool `engine_unavailable`), so the agent reads what to install instead
 # of a closed connection. It never downloads or installs anything.
 # The engine-unavailable server for launch-ngine.cmd (one JSON-RPC message per line).
-$msg = '"Apeiron Engine is not available to this session: the `ngine` command is not on PATH and not in the default install folder (%LOCALAPPDATA%\\Programs\\Ngine\\bin)\nWhat to do: run `ngine doctor` (or `ngine where`) in a terminal to see what was searched. If no engine is installed, sign in at https://www.apeironengine.com and run the installer; then reconnect this MCP server (in Claude Code: /mcp, then reconnect ngine) or restart the client."'
+$msg = '"Apeiron Engine is not available to this session: the `ngine` command is not on PATH and not in the default install folder (%LOCALAPPDATA%\\Programs\\Ngine\\bin)\nWhat to do: run `ngine doctor` (or `ngine where`) in a terminal to see what was searched. If no engine is installed, sign in at https://www.apeironengine.com and run the installer; then reconnect the ngine server in this client''s list of MCP servers, or restart the client."'
 $ErrorActionPreference = 'Stop'
 try {
     $utf8 = New-Object System.Text.UTF8Encoding $false

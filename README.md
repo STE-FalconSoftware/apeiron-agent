@@ -1,6 +1,16 @@
+# Apeiron for coding agents
+
+The official plugins of the Apeiron Engine.
+
+- **ChatGPT desktop app and Codex:** see [Apeiron for ChatGPT and Codex](chatgpt/README.md).
+- **Claude Code:** this page.
+
+The editor runs on your computer, so the agent must too: a chat on the web, on a phone or in the cloud cannot
+reach it.
+
 # Apeiron for Claude Code
 
-The official Claude Code marketplace of the Apeiron Engine. It has one plugin, `apeiron`: the engine's
+The Claude Code marketplace has one plugin, `apeiron`: the engine's
 agent skills, an MCP server that opens your project in the editor, slash commands, three checking agents
 and a live band above the prompt.
 
@@ -31,8 +41,8 @@ editor.
 claude plugin update apeiron@apeiron
 ```
 
-**Other clients.** `ngine mcp install --client <name>` registers the same server and skills for Codex, Cursor,
-Gemini CLI, VS Code and others; `ngine mcp install --client claude-code --scope user --skills` does it for
+**Other clients.** `ngine mcp install --client <name> --scope user --skills` registers the same server and skills for
+Cursor, Gemini CLI, VS Code and the Codex IDE extension; `ngine mcp install --client claude-code --scope user --skills` does it for
 Claude Code without the plugin. Use one or the other, not both.
 
 ## The web editor

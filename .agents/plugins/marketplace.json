@@ -1,0 +1,20 @@
+{
+  "name": "apeiron",
+  "interface": {
+    "displayName": "Apeiron Engine"
+  },
+  "plugins": [
+    {
+      "name": "apeiron",
+      "source": {
+        "source": "local",
+        "path": "./chatgpt/apeiron"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

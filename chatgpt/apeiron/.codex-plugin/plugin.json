@@ -1,0 +1,46 @@
+{
+  "name": "apeiron",
+  "version": "0.2.2",
+  "description": "Build games in the Apeiron Engine editor: skills for the editor and for game code, and a local MCP server that opens your project in the editor on the first call.",
+  "author": {
+    "name": "STE Falcon Software",
+    "url": "https://www.apeironengine.com"
+  },
+  "homepage": "https://www.apeironengine.com",
+  "repository": "https://github.com/STE-FalconSoftware/apeiron-agent",
+  "license": "MIT OR Apache-2.0",
+  "keywords": [
+    "apeiron",
+    "game-engine",
+    "mcp",
+    "rust",
+    "wgpu",
+    "agent"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Apeiron Engine",
+    "shortDescription": "Build games with your agent",
+    "longDescription": "Work on a game together with your agent in the Apeiron Engine editor. The agent places and edits objects, materials, lights, terrain and effects, writes game code in Rust modules, plays the game and looks at the result, while you watch in the editor. Its changes can be undone.\n\nNeeds the Apeiron Engine installed on this computer (Windows or Linux) and an Apeiron account. The server runs on your computer, so the plugin works in the ChatGPT desktop app and in Codex CLI, not on the web or on a phone.",
+    "developerName": "STE Falcon Software",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://www.apeironengine.com",
+    "supportURL": "https://github.com/STE-FalconSoftware/apeiron-agent/issues",
+    "privacyPolicyURL": "https://www.apeironengine.com/privacy",
+    "termsOfServiceURL": "https://www.apeironengine.com/terms",
+    "defaultPrompt": [
+      "Connect to the Apeiron editor and tell me what is open",
+      "Create a new Apeiron project and open it",
+      "Place a cube in front of the camera and show me a picture"
+    ],
+    "brandColor": "#7AA2FF",
+    "composerIcon": "./assets/icon.svg",
+    "logo": "./assets/icon.svg"
+  }
+}
