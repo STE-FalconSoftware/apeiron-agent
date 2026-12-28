@@ -22,7 +22,7 @@
   "interface": {
     "displayName": "Apeiron Engine",
     "shortDescription": "Build games with your agent",
-    "longDescription": "Work on a game together with your agent in the Apeiron Engine editor. The agent places and edits objects, materials, lights, terrain and effects, writes game code in Rust modules, plays the game and looks at the result, while you watch in the editor. Its changes can be undone.\n\nNeeds the Apeiron Engine installed on this computer (Windows or Linux) and an Apeiron account. The server runs on your computer, so the plugin works in the ChatGPT desktop app and in Codex CLI, not on the web or on a phone.",
+    "longDescription": "Work on a game together with your agent in the Apeiron Engine editor. The agent places and edits objects, materials, lights, terrain and effects, writes game code in Rust modules, plays the game and looks at the result, while you watch in the editor. Its changes can be undone.\n\nNeeds the Apeiron Engine installed on this computer (Windows or Linux) and an Apeiron account. The server runs on your computer, so the plugin is for the ChatGPT desktop app and Codex CLI, not for the web or a phone. It is new: connecting and calling the editor's tools was tried on Windows, a real chat was not yet tried.",
     "developerName": "STE Falcon Software",
     "category": "Developer Tools",
     "capabilities": [

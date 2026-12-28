@@ -36,7 +36,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         $pv = $null
         if ($req.params -is [System.Management.Automation.PSCustomObject]) { $pv = $req.params.protocolVersion }
         if ($pv -isnot [string]) { $pv = '2025-06-18' }
-        $r = '{"protocolVersion":' + (J $pv) + ',"capabilities":{"tools":{}},"serverInfo":{"name":"ngine-unavailable","version":"0.2.0-preview.11"},"instructions":' + $msg + '}'
+        $r = '{"protocolVersion":' + (J $pv) + ',"capabilities":{"tools":{}},"serverInfo":{"name":"ngine-unavailable","version":"0.2.0-preview.13"},"instructions":' + $msg + '}'
     } elseif ($m -ceq 'ping') {
         $r = '{}'
     } elseif ($m -ceq 'tools/list') {

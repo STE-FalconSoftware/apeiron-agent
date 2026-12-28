@@ -20,7 +20,7 @@
   ],
   "metadata": {
     "engine": ">=0.2.0-preview.11, <0.3.0",
-    "package_stamp": "0570d1b1a4f15fd1"
+    "package_stamp": "a3873d8210470ce8"
   },
   "types": "./types/index.d.ts"
 }

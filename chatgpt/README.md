@@ -7,12 +7,16 @@ for game code, and a local MCP server that opens your project in the editor.
 
 The server runs on your own computer, next to the editor, so your agent has to run there too.
 
-| Where you use it | Works | How |
+**This plugin is new.** On Windows we tried this: it installs, connects, and calls the editor's tools, with the Codex
+program that comes with the ChatGPT desktop app. We have not yet tried it in a real chat, from the app's **Plugins**
+tab, or on Linux. If something goes wrong, please [tell us](https://github.com/STE-FalconSoftware/apeiron-agent/issues).
+
+| Where you use it | State | How |
 |---|---|---|
-| ChatGPT desktop app | Yes, in a chat that works in a folder on this computer | Install the plugin |
-| Codex CLI | Yes | Install the plugin |
-| Codex IDE extension | Yes, but it does not load plugins | `ngine mcp install --client codex --scope user --skills` |
-| ChatGPT on the web, on a phone, or a chat that runs in the cloud | No | They cannot reach your computer |
+| ChatGPT desktop app, in a chat that works in a folder on this computer | Connects and calls tools: tried. A real chat: not yet tried | Install the plugin |
+| Codex CLI | Connects and calls tools: tried. A real session: not yet tried | Install the plugin |
+| Codex IDE extension | Not yet tried. It does not load plugins | `ngine mcp install --client codex --scope user --skills` |
+| ChatGPT on the web, on a phone, or a chat that runs in the cloud | Cannot work: they cannot reach your computer | |
 
 ## Install
 

@@ -78,7 +78,7 @@ END {
   id = top["\"id\""]; m = top["\"method\""]; msg = ENVIRON["NGINE_UNAVAILABLE_MSG"]
   if (m == "\"initialize\"") {
     if (substr(pv, 1, 1) != "\"") pv = "\"2025-06-18\""
-    r = "{\"protocolVersion\":" pv ",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"ngine-unavailable\",\"version\":\"0.2.0-preview.11\"},\"instructions\":" msg "}"
+    r = "{\"protocolVersion\":" pv ",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"ngine-unavailable\",\"version\":\"0.2.0-preview.13\"},\"instructions\":" msg "}"
   } else if (m == "\"ping\"") {
     r = "{}"
   } else if (m == "\"tools/list\"") {

@@ -2,7 +2,8 @@
 
 The official plugins of the Apeiron Engine.
 
-- **ChatGPT desktop app and Codex:** see [Apeiron for ChatGPT and Codex](chatgpt/README.md).
+- **ChatGPT desktop app and Codex:** see [Apeiron for ChatGPT and Codex](chatgpt/README.md). It is new: it
+  connects and calls the editor's tools, but nobody has tried it in a real chat yet.
 - **Claude Code:** this page.
 
 The editor runs on your computer, so the agent must too: a chat on the web, on a phone or in the cloud cannot
